@@ -90,9 +90,9 @@ export function makePostgresJobStore(pool: Pool): JobStore {
   };
 }
 
-let store: JobStore | undefined;
-export function getJobStore(): JobStore {
-  if (store) return store;
+let webPool: Pool | undefined;
+export function getWebDatabasePool(): Pool {
+  if (webPool) return webPool;
   const url = new URL(process.env.PATENT_WEB_DATABASE_URL ?? "");
   if (url.protocol !== "postgresql:" || url.username !== "patent_web" || !url.password ||
       !url.hostname.endsWith(".neon.tech") || !url.hostname.includes("-pooler.") ||
@@ -111,6 +111,11 @@ export function getJobStore(): JobStore {
     idleTimeoutMillis: 20_000,
   });
   pool.on("error", () => process.stderr.write("web.database_idle_connection_failed\n"));
-  store = makePostgresJobStore(pool);
-  return store;
+  webPool = pool;
+  return pool;
+}
+
+let store: JobStore | undefined;
+export function getJobStore(): JobStore {
+  return store ??= makePostgresJobStore(getWebDatabasePool());
 }
