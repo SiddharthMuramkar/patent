@@ -1,0 +1,7 @@
+# Local issue archive and research notes
+/.scratch/
+
+# Local credentials
+.env
+.env.*
+!.env.example
