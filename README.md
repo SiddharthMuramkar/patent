@@ -17,4 +17,4 @@ lockf -k /tmp/heavy.lock npm --prefix web run check
 lockf -k /tmp/heavy.lock npm --prefix web run build
 ```
 
-See the [Studio release and domain cutover](docs/studio-release.md).
+See [hosted pilot verification](docs/pilot-release.md) before the separate [Studio domain cutover](docs/studio-release.md).
