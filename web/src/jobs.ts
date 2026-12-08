@@ -1,5 +1,6 @@
 import { authorizationFailure, type ProjectAccess, type ReadIdentity } from "./access";
 import { readEvidenceCommand } from "./evidence-followup";
+import { exceedsLiveOutlineLimit, liveDraftLimitMessage, readDraftProfile } from "./draft-profile";
 import type { JobStore } from "./database";
 import { readIntake } from "./intake";
 
@@ -25,6 +26,7 @@ export function makeJobOperations(
   access: ProjectAccess | null,
   readIdentity: ReadIdentity,
   getStore: () => JobStore,
+  draftProfile = readDraftProfile(),
 ) {
   async function check(projectId: string): Promise<Response | null> {
     let failure: keyof typeof accessErrors | null;
@@ -77,11 +79,15 @@ export function makeJobOperations(
       const denied = await check(projectId);
       if (denied) return denied;
       if (request.headers.get("origin") !== access?.origin) return reply({ error: "Submit from the pilot site." }, 403);
+      if (!draftProfile) return reply({ error: accessErrors[503] }, 503);
       const result = await readIntake(request);
       if ("error" in result) {
         return reply({ error: result.error, issues: result.issues }, result.status);
       }
       try {
+        if (draftProfile === "live-synthetic" && exceedsLiveOutlineLimit(result.intake)) {
+          return reply({ error: liveDraftLimitMessage }, 413);
+        }
         return reply(await getStore().submit(projectId, result.intake, result.drawingFiles), 200);
       } catch {
         process.stderr.write("web.job_submit_failed\n");

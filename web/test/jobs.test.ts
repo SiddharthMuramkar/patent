@@ -105,6 +105,31 @@ const suppliedDrawings = [
     data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNgSLkDQhAKAB+eBQHc+7P8AAAAAElFTkSuQmCC" },
 ];
 
+test("live profile rejects an outline that cannot fit on the wire without lowering the scripted intake limit", async () => {
+  // An escaped excerpt alone already exceeds the full HTTP envelope.
+  const large = { ...fixture, excerpts: [{ ...fixture.excerpts[0], text: '"☄'.repeat(10_000) }] };
+  const live = makeJobOperations(config, async () => owner, () => {
+    throw new Error("Known-oversized live intake must not connect to storage.");
+  }, "live-synthetic");
+  const rejected = await live.submit(newRequest(large), projectId);
+  assert.equal(rejected.status, 413);
+  assert.match((await rejected.json()).error, /48 KiB.*shorten/i);
+
+  const scripted = makeJobOperations(config, async () => owner, () => ({
+    submit: async (_id, intake) => {
+      assert.equal(intake.excerpts[0]?.text, large.excerpts[0]?.text);
+      return { jobId: "fixture", revisionId: "frozen", status: "queued", stage: "queued", errorCode: null };
+    },
+    evidence: async () => null,
+    changeEvidence: async () => ({ status: 404, body: null }),
+    download: async () => null,
+    review: async () => null,
+    resume: async () => null,
+    status: async () => null,
+  }), "scripted");
+  assert.equal((await scripted.submit(newRequest(large), projectId)).status, 200);
+});
+
 test("rejects oversized drawing bytes and a forged on-wire body before storage", async () => {
   const operations = makeJobOperations(config, async () => owner, () => {
     throw new Error("Oversized intake must not connect to storage.");
@@ -224,6 +249,7 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   await schema.query(await readFile(new URL("../../db/migrations/017_drawings.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/018_evidence_followup.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/019_inference_gate.sql", import.meta.url), "utf8"));
+  await schema.query(await readFile(new URL("../../db/migrations/021_frozen_drafting.sql", import.meta.url), "utf8"));
   assert.deepEqual(await (await operations.status(projectId, legacy.jobId)).json(), {
     ...legacy, status: "paused", stage: "details-02", errorCode: "scripted_adapter_failed",
   });
@@ -274,7 +300,7 @@ if scenario in ("export-at-limit", "export-too-large"):
 
 class Script(ScriptedAdapter):
     def outline(self, context, *, retry):
-        if scenario in ("drawings", "raw-figure", "raw-figure-id", "raw-drawing-label", "dangling-figure"):
+        if scenario in ("drawings", "raw-figure", "raw-figure-id", "raw-drawing-label", "bare-drawing-label", "dangling-figure"):
             assert all(set(drawing) == {"id", "label", "description"} for drawing in context.drawings)
             assert [drawing["id"] for drawing in context.drawings] == ["D9", "D2"]
         assert context.claims[0]["text"] == "1. A toy with a striped ramp."
@@ -282,6 +308,8 @@ class Script(ScriptedAdapter):
             time.sleep(0.9)
         print(f"send:outline:{int(retry)}")
         result = super().outline(context, retry=retry)
+        if scenario == "missing-outline-element":
+            result["topics"] = result["topics"][:1]
         if scenario == "bad-outline":
             result["topics"][0]["source_ids"] = ["UNAPPROVED"]
         if scenario == "valid-reference":
@@ -310,6 +338,10 @@ class Script(ScriptedAdapter):
             result["paragraphs"][0]["text"] = "As shown in D2, the felt lines the tray."
         if scenario == "raw-drawing-label":
             result["paragraphs"][0]["text"] = "As depicted in Sketch A, the felt lines the tray."
+        if scenario == "bare-drawing-label":
+            result["paragraphs"][0]["text"] = "Sketch A illustrates how felt lines the tray."
+        if scenario == "ordinary-label-prose":
+            result["paragraphs"][0]["text"] = "The tray edge keeps rolling pieces from spilling."
         if scenario == "dangling-figure":
             result["paragraphs"][0]["figure_ids"] = ["NOT_SUPPLIED"]
         if scenario == "wrong-slot":
@@ -629,6 +661,33 @@ poll_queue({"conninfo": os.environ["PATENT_TEST_WORKER_DATABASE_URL"]}, max_idle
     return await response.json() as EvidenceFollowUp[];
   };
 
+  await t.test("an outline omission blocks with a stable question that accepts an inventor answer", async () => {
+    const { job, report } = await reviewScenario("missing-outline-element");
+    assert.equal(job.status, "blocked");
+    assert.deepEqual(report.questions.map(({ id, slotId, elementId }) => ({ id, slotId, elementId })), [
+      { id: "outline-q02", slotId: "outline", elementId: "C2.E1" },
+    ]);
+    assert.ok(report.findings.some((item) => item.code === "required_gap" && item.questionId === "outline-q02"));
+    assert.equal((await actOnEvidence(job.jobId, {
+      action: "answer", draftQuestionId: "outline-q02", syntheticAttestation: true,
+      answer: "An adhesive strip secures the felt stop to the rim.",
+    })).status, 200);
+    const [pending] = await readEvidence(job.jobId);
+    assert.equal(pending?.elementId, "C2.E1");
+    assert.equal(pending.slotId, "outline");
+    assert.ok(pending.answer);
+    const approved = await actOnEvidence(job.jobId, {
+      action: "approve", questionId: pending.id, answerId: pending.answer.id,
+    });
+    assert.equal(approved.status, 200);
+    const fresh = await approved.json() as Job;
+    const claimed = startScript("after-coverage-approval");
+    assert.equal((await claimed.exit)[0], 0, Buffer.concat(claimed.logs).toString());
+    const rerun = await (await operations.review(projectId, fresh.jobId)).json() as DraftReview;
+    assert.equal(rerun.status, "succeeded");
+    assert.deepEqual(rerun.report?.trace[1]?.paragraphs[0]?.sourceIds, [`A-${pending.id}`]);
+  });
+
   await t.test("blocks on a required inventor question while showing trace for accepted work", async () => {
     const input = { ...fixture, excerpts: fixture.excerpts.slice(0, 1).map((source) => ({
       ...source, text: "A ramp leans into the tray so playing pieces roll down into it.",
@@ -915,7 +974,11 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], row_factory=dict_row
   });
 
   await t.test("raw and dangling drawing references are located blockers with no current DOCX", async () => {
-    for (const [scenario, code] of [["raw-figure", "raw_reference"], ["raw-figure-id", "raw_reference"], ["raw-drawing-label", "raw_reference"], ["dangling-figure", "invalid_figure_reference"]] as const) {
+    const ordinary = await reviewScenario("ordinary-label-prose", { ...fixture, drawings: suppliedDrawings.map(
+      (item) => item.id === "D2" ? { ...item, label: "Tray edge" } : item,
+    ) });
+    assert.equal(ordinary.job.status, "succeeded");
+    for (const [scenario, code] of [["raw-figure", "raw_reference"], ["raw-figure-id", "raw_reference"], ["raw-drawing-label", "raw_reference"], ["bare-drawing-label", "raw_reference"], ["dangling-figure", "invalid_figure_reference"]] as const) {
       const { job, report } = await reviewScenario(scenario, { ...fixture, drawings: [
         { ...suppliedDrawings[0], label: "Sketch A" }, suppliedDrawings[1],
       ] });

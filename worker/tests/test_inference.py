@@ -29,6 +29,7 @@ RUNTIME = {
     "RENDER_SERVICE_ID": "srv-fixture",
     "PATENT_OPENROUTER_API_KEY": "key-fixture-never-real",
 }
+V2 = {"prompt": "grounded-draft-v2", "schema": "grounded-outline-slot-v1", "inference": "live-synthetic"}
 VERSIONS = {
     "intake": "synthetic-intake-v1", "profile": "pilot-profile-v1",
     "prompt": "grounded-draft-v1", "renderer": "review-docx-v1",
@@ -60,11 +61,13 @@ class InferenceTests(unittest.TestCase):
         with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
             admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(cls.dbname)))
 
-    def add_job(self, project=None, *, excerpt_suffix="", drawings=False):
+    def add_job(self, project=None, *, excerpt_suffix="", drawings=False, frozen=None, excerpts=None):
         project = project or f"fixture-{uuid4().hex}"
         fixture = json.loads((ROOT / "web/fixtures/synthetic-intake.json").read_text())
         fixture["excerpts"][0]["text"] += excerpt_suffix
-        versions = VERSIONS.copy()
+        if excerpts is not None:
+            fixture["excerpts"] = excerpts
+        versions = {**VERSIONS, **(frozen or {})}
         files = []
         if drawings:
             fixture["drawings"] = [{"id": "D10", "label": "Figure 10",
@@ -333,7 +336,7 @@ class InferenceTests(unittest.TestCase):
 
         self.owner.execute("UPDATE patent.jobs SET status='queued' WHERE id=%s", (job,))
         self.run_worker(lambda request: self.fail("scripted fallback attempted live send"), environ={})
-        self.assertEqual(self.status(job), ("paused", "details-01", "inference_approval_required"))
+        self.assertEqual(self.status(job), ("paused", "details-01", "inference_profile_unavailable"))
         self.assertEqual(self.review(job)["sections"][0], background)
 
         stages.clear()
@@ -378,7 +381,107 @@ class InferenceTests(unittest.TestCase):
         self.opt_in("approved-project", route)
         job = self.add_job("approved-project", excerpt_suffix="x" * (49 * 1024))
         self.run_worker(lambda request: self.fail("oversize body sent"))
-        self.assertEqual(self.status(job), ("paused", "outline", "inference_context_limit"))
+        self.assertEqual(self.status(job), ("blocked", "outline", "inference_context_limit"))
+        self.assertTrue(any(f["code"] == "inference_context_limit" for f in self.review(job)["findings"]))
+        with psycopg.connect(ADMIN_URL, dbname=self.dbname, autocommit=True) as web:
+            web.execute("SET ROLE patent_web")
+            self.assertEqual(web.execute("SELECT * FROM patent.resume_paused_job(%s, %s)",
+                                         ("approved-project", job)).fetchall(), [])
+
+    def test_old_checkpoint_keeps_the_exact_v1_prompt_and_schema(self):
+        project = "legacy-wire"
+        self.opt_in(project, self.approve_route())
+        job = self.add_job(project, drawings=True)
+        sent = []
+
+        def outage(request):
+            body = json.loads(request.content)
+            sent.append(body)
+            if len(sent) == 3:
+                return httpx.Response(503)
+            return self.generated(request)
+
+        self.run_worker(outage)
+        self.assertEqual(self.status(job), ("paused", "details-01", "inference_unavailable"))
+        accepted = self.review(job)["sections"][0]
+        for i, body in enumerate(sent):
+            prompt_hash = sha256(body["messages"][0]["content"].encode()).hexdigest()
+            schema = body["response_format"]["json_schema"]["schema"]
+            schema_hash = sha256(json.dumps(schema, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+            self.assertEqual((prompt_hash, schema_hash), (
+                ("3715119f6feca4c50c090a9fa614f1910cb6584da4965e9fc800d880db32d675",
+                 "fc9c36172bfaa6da2da3823cd1011f6c0ae85459ff98d10d6a01df0a91ea3beb") if i == 0 else
+                ("f85c1f48c839499f392f155d156fb6bafe03376ab49bbd5a1c6f1743719b419a",
+                 "7e41645d9e286994da371799bbe64cb37f59d17a12a7d17d3c8e14c44ad1a72a")
+            ))
+        self.owner.execute("UPDATE patent.jobs SET status='queued' WHERE id=%s", (job,))
+        resumed = []
+        self.run_worker(lambda request: resumed.append(json.loads(request.content)) or self.generated(request))
+        self.assertEqual(self.status(job), ("succeeded", "review", None))
+        self.assertEqual([json.loads(body["messages"][1]["content"])["slot_id"] for body in resumed],
+                         ["details-01", "summary", "abstract"])
+        self.assertEqual(resumed[0], sent[2])
+        self.assertEqual(self.review(job)["sections"][0], accepted)
+
+    def test_legacy_live_attempt_before_any_send_cannot_resume_as_scripted(self):
+        project = "legacy-unapproved"
+        job = self.add_job(project)
+        self.run_worker(lambda request: self.fail("unapproved live job sent"))
+        self.assertEqual(self.status(job), ("paused", "outline", "inference_approval_required"))
+        with psycopg.connect(ADMIN_URL, dbname=self.dbname, autocommit=True) as web:
+            web.execute("SET ROLE patent_web")
+            self.assertTrue(web.execute("SELECT * FROM patent.resume_paused_job(%s, %s)", (project, job)).fetchone())
+        self.run_worker(lambda request: self.fail("incorrect engine sent"), environ={})
+        self.assertEqual(self.status(job), ("paused", "outline", "inference_profile_unavailable"))
+        self.assertEqual(self.review(job)["sections"][0]["state"], "pending")
+
+    def test_v2_frozen_profile_never_converts_to_another_adapter(self):
+        job = self.add_job(frozen=V2)
+        self.run_worker(lambda request: self.fail("wrong runtime sent"), environ={})
+        self.assertEqual(self.status(job), ("paused", "outline", "inference_profile_unavailable"))
+        scripted = self.add_job(frozen={**V2, "inference": "scripted"})
+        self.run_worker(lambda request: self.fail("scripted profile sent to provider"))
+        self.assertEqual(self.status(scripted), ("paused", "outline", "inference_profile_unavailable"))
+        unknown = self.add_job(frozen={**V2, "schema": "unrecognized"})
+        self.run_worker(lambda request: self.fail("unrecognized schema sent"))
+        self.assertEqual(self.status(unknown), ("failed", "outline", "unsupported_scripted_input"))
+
+    def test_v2_sends_approved_answer_scope_but_cannot_count_it_for_another_element(self):
+        project = "answer-scope"
+        self.opt_in(project, self.approve_route())
+        excerpts = [
+            {"id": "S1", "text": "Adhesive anchors a rim to the tray.", "locator": "private locator", "approved": True,
+             "answerTo": {"elementId": "C2.E1", "slotId": "details-02", "jobId": "private-old-job",
+                          "questionId": "private-old-question"}},
+            {"id": "S2", "text": "pending-answer-canary", "locator": "private locator", "approved": False},
+        ]
+        job = self.add_job(project, frozen=V2, excerpts=excerpts)
+        seen = []
+
+        def handler(request):
+            raw = request.content.decode()
+            self.assertNotRegex(raw, "pending-answer-canary|private locator|private-old")
+            body = json.loads(raw)
+            context = json.loads(body["messages"][1]["content"])
+            self.assertEqual(context["sources"], [
+                {"id": "S1", "text": excerpts[0]["text"], "answerTo": {"elementId": "C2.E1", "slotId": "details-02"}},
+            ])
+            seen.append(context.get("kind", "outline"))
+            if not context.get("slot_id"):
+                self.assertIn("every confirmed claim element", body["messages"][0]["content"])
+                return self.reply({"topics": [
+                    {"name": "Ramp and rim", "element_ids": ["C1.E1", "C2.E1"], "source_ids": ["S1"]},
+                ]})
+            return self.reply({"slot_id": context["slot_id"], "questions": [], "paragraphs": [{
+                "text": "Adhesive anchors the rim at the tray edge.",
+                "element_ids": ["C1.E1", "C2.E1"] if context["kind"] == "details" else [],
+                "source_ids": ["S1"], "paragraph_refs": [], "figure_ids": [],
+            }]})
+
+        self.run_worker(handler)
+        self.assertEqual(seen, ["outline", "background", "details", "details"])
+        self.assertEqual(self.status(job), ("blocked", "details-01", "missing_links"))
+        self.assertEqual(self.review(job)["trace"][0]["paragraphs"], [])
 
     def test_runtime_roles_cannot_write_approvals(self):
         route = self.approve_route()

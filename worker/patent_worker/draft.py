@@ -7,6 +7,9 @@ from typing import Annotated, Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 type JsonObject = dict[str, Any]
+PROMPT_V1 = "grounded-draft-v1"
+PROMPT_V2 = "grounded-draft-v2"
+WIRE_SCHEMA_V1 = "grounded-outline-slot-v1"
 type SlotKind = Literal["background", "details", "summary", "abstract"]
 type Id = Annotated[str, StringConstraints(min_length=1, max_length=72)]
 type Ids = Annotated[list[Id], Field(max_length=24)]
@@ -107,7 +110,7 @@ _RAW_REFERENCE = re.compile(
 _NON_INLINE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 
-def _inline(text: str, drawings: tuple[JsonObject, ...] = ()) -> None:
+def _inline(text: str, drawings: tuple[JsonObject, ...] = (), *, strict_labels: bool = False) -> None:
     if (not text.strip() or _NON_INLINE.search(text) or text.lstrip().startswith("#")
             or text.strip().rstrip(":").casefold() in _FIXED_HEADINGS):
         raise InvalidDraft("malformed_content")
@@ -115,8 +118,17 @@ def _inline(text: str, drawings: tuple[JsonObject, ...] = ()) -> None:
         raise InvalidDraft("raw_reference")
     for drawing in drawings:
         raw_id = rf"(?<!\w){re.escape(drawing['id'])}(?!\w)"
-        label = re.escape(drawing["label"].strip())
+        supplied_label = drawing["label"].strip()
+        label = re.escape(supplied_label)
         raw_label = rf"\b(?:see|(?:shown|presented|depicted|illustrated) in)\s+(?:the\s+)?{label}(?!\w)"
+        if strict_labels:
+            label = r"\s+".join(re.escape(word) for word in supplied_label.split())
+            bounded = rf"(?<!\w){label}(?!\w)"
+            # Registry labels such as "Layout A" and "View 2" are identifiers.
+            # Ordinary labels such as "tray edge" only count in drawing-reference phrasing.
+            if len(supplied_label.split()) > 1 and re.search(r"\d|\b[A-Z]\b", supplied_label):
+                raw_label += rf"|{bounded}"
+            raw_label += rf"|{bounded}\s+(?:illustrates|depicts|shows|presents)\b"
         if re.search(rf"{raw_id}|{raw_label}", text, re.I):
             raise InvalidDraft("raw_reference")
 
@@ -145,12 +157,12 @@ def outline_context(intake: JsonObject) -> OutlineContext:
                           tuple(intake.get("glossary", [])), drawing_registry(intake))
 
 
-def accepted_outline(raw: object, context: OutlineContext) -> list[JsonObject]:
+def accepted_outline(raw: object, context: OutlineContext, *, strict_labels: bool = False) -> list[JsonObject]:
     outline = Outline.model_validate(raw)
     element_ids = _element_ids(context.claims)
     source_ids = {source["id"] for source in context.sources}
     for topic in outline.topics:
-        _inline(topic.name, context.drawings)
+        _inline(topic.name, context.drawings, strict_labels=strict_labels)
         if not topic.element_ids:
             raise InvalidDraft("empty_topic")
         _links(topic.element_ids, element_ids, code="unknown_element")
@@ -179,7 +191,8 @@ def _glossary(context: OutlineContext, content: list[str]) -> tuple[JsonObject, 
     return tuple(entry for entry in context.glossary if entry["term"].casefold() in words)
 
 
-def slot_context(slot: JsonObject, context: OutlineContext, description: list[JsonObject]) -> SlotContext:
+def slot_context(slot: JsonObject, context: OutlineContext, description: list[JsonObject], *,
+                 scope_answers: bool = False) -> SlotContext:
     if slot["kind"] in ("summary", "abstract"):
         # No claim text or excerpt text: derive only from the accepted Detailed Description.
         return SlotContext(slot["slotId"], slot["kind"], slot["heading"],
@@ -198,7 +211,11 @@ def slot_context(slot: JsonObject, context: OutlineContext, description: list[Js
         {**claim, "elements": [e for e in claim["elements"] if e["id"] in element_ids]}
         for claim in context.claims if claim["id"] in relevant
     )
-    sources = tuple(source for source in context.sources if source["id"] in source_ids)
+    sources = tuple(source for source in context.sources if source["id"] in source_ids and (
+        not scope_answers or not source.get("answerTo") or source["answerTo"]["elementId"] in element_ids
+    ))
+    if scope_answers:
+        source_ids = tuple(source["id"] for source in sources)
     continuity = tuple(
         paragraph for paragraph in description
         if set(element_ids).intersection(paragraph["elementIds"])
@@ -217,7 +234,8 @@ def slot_context(slot: JsonObject, context: OutlineContext, description: list[Js
                        claims, sources, glossary, continuity, (), drawings)
 
 
-def accepted_block(raw: object, context: SlotContext, *, registry: tuple[JsonObject, ...] = ()) -> JsonObject:
+def accepted_block(raw: object, context: SlotContext, *, registry: tuple[JsonObject, ...] = (),
+                   strict_labels: bool = False, answer_scopes: dict[str, str] | None = None) -> JsonObject:
     block = SlotBlock.model_validate(raw)
     if block.slot_id != context.slot_id:
         raise InvalidDraft("wrong_slot")
@@ -233,7 +251,7 @@ def accepted_block(raw: object, context: SlotContext, *, registry: tuple[JsonObj
     for i, paragraph in enumerate(block.paragraphs, 1):
         paragraph_id = f"{context.slot_id}-p{i:02}"
         try:
-            _inline(paragraph.text, registry)
+            _inline(paragraph.text, registry, strict_labels=strict_labels)
             _links(paragraph.figure_ids, figure_ids, code="invalid_figure_reference")
         except InvalidDraft as error:
             raise InvalidDraft(str(error), paragraph_id=paragraph_id) from None
@@ -242,6 +260,11 @@ def accepted_block(raw: object, context: SlotContext, *, registry: tuple[JsonObj
         _links(paragraph.paragraph_refs, references, code="invalid_paragraph_reference")
         if not paragraph.source_ids or (context.kind == "details" and not paragraph.element_ids):
             raise InvalidDraft("missing_links")
+        if answer_scopes and paragraph.element_ids and any(
+            source_id in answer_scopes and set(paragraph.element_ids) != {answer_scopes[source_id]}
+            for source_id in paragraph.source_ids
+        ):
+            raise InvalidDraft("missing_links", paragraph_id=paragraph_id)
         if context.description:
             # Derived output cannot combine an element with a source not linked to it in the description.
             for element_id in paragraph.element_ids:
@@ -257,7 +280,7 @@ def accepted_block(raw: object, context: SlotContext, *, registry: tuple[JsonObj
         })
     questions = []
     for i, question in enumerate(block.questions, 1):
-        _inline(question.text, registry)
+        _inline(question.text, registry, strict_labels=strict_labels)
         if question.element_id not in element_ids:
             raise InvalidDraft("unknown_element")
         questions.append({"id": f"{context.slot_id}-q{i:02}", "slotId": context.slot_id,

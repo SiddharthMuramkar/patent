@@ -14,6 +14,11 @@ const config: NextConfig = {
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
       ],
+    }, {
+      // A native same-origin POST needs its Origin for CSRF validation.
+      // Keep /callback and its authorization query on no-referrer.
+      source: "/:page(workspace|public-references)",
+      headers: [{ key: "Referrer-Policy", value: "same-origin" }],
     }];
   },
 };

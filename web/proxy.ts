@@ -8,7 +8,7 @@ export const config = { matcher: ["/", "/workspace", "/public-references", "/sig
 export async function proxy(request: NextRequest, event: NextFetchEvent) {
   const settings = getWorkosConfig();
   if (request.method === "GET" || request.method === "HEAD") {
-    const destination = studioPageRedirect(new URL(request.url), settings?.origin);
+    const destination = studioPageRedirect(new URL(request.url), settings?.origin, process.env.PATENT_STUDIO_CANONICAL_ORIGIN);
     if (destination) return NextResponse.redirect(destination, {
       status: 307,
       headers: { "cache-control": "private, no-store" },

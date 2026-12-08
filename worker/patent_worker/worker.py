@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import Callable
 from copy import deepcopy
 from typing import TypeVar
@@ -8,11 +9,11 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from .draft import (
-    DraftAdapter, InvalidDraft, JsonObject, accepted_block, accepted_outline,
+    DraftAdapter, InvalidDraft, JsonObject, PROMPT_V1, PROMPT_V2, WIRE_SCHEMA_V1, accepted_block, accepted_outline,
     outline_context, slot_context, slot_plan,
 )
 from .docx_export import ExportBlocked, render_docx
-from .inference import InferencePaused, configured_adapter
+from .inference import CONTEXT_LIMIT, LIVE_MODE, InferencePaused, configured_adapter
 from .review import review_report
 
 log = logging.getLogger("patent_worker")
@@ -36,27 +37,32 @@ def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None, 
     """Claim one background job. Persist only accepted output and fixed diagnostic codes."""
     if not conn.autocommit or lease_seconds < 1:
         raise ValueError("worker_requires_autocommit_and_positive_lease")
-    # Claim (and publish "running") in one short autocommit statement.
+    runtime_mode = os.getenv("PATENT_INFERENCE_MODE", "scripted")
+    legacy_pin = "scripted" if adapter is not None else (
+        runtime_mode if runtime_mode in ("scripted", LIVE_MODE) else None
+    )
+    # Claim, pin legacy jobs, and publish "running" in one short autocommit statement.
     job = conn.execute(
         """
         WITH candidate AS (
-            SELECT id
-              FROM patent.jobs
-             WHERE status = 'queued' OR (status = 'running' AND lease_until <= clock_timestamp())
-             ORDER BY created_at, id
-             FOR UPDATE SKIP LOCKED
+            SELECT j.id, r.versions->>'prompt' = 'grounded-draft-v1' AS legacy
+              FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
+             WHERE j.status = 'queued' OR (j.status = 'running' AND j.lease_until <= clock_timestamp())
+             ORDER BY j.created_at, j.id
+             FOR UPDATE OF j SKIP LOCKED
              LIMIT 1
         )
         UPDATE patent.jobs j
            SET status = 'running', stage = CASE WHEN j.stage = 'queued' THEN 'outline' ELSE j.stage END,
                error_code = NULL, lease_token = gen_random_uuid(),
+               draft_adapter = COALESCE(j.draft_adapter, CASE WHEN candidate.legacy THEN %s END),
                lease_until = clock_timestamp() + make_interval(secs => %s),
                updated_at = clock_timestamp()
           FROM candidate
          WHERE j.id = candidate.id
-        RETURNING j.id, j.revision_id, j.lease_token, j.inference_started
+        RETURNING j.id, j.revision_id, j.lease_token, j.draft_adapter
         """,
-        (lease_seconds,),
+        (legacy_pin, lease_seconds),
     ).fetchone()
     if job is None:
         return False
@@ -69,15 +75,14 @@ def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None, 
 
     log.info("worker.job_running job=%s", job["id"])
     try:
-        selected = adapter if adapter is not None else configured_adapter(conn, job)
-        draft_job(conn, job, revision, selected, lease_seconds=lease_seconds)
+        draft_job(conn, job, revision, adapter, runtime_mode=runtime_mode, lease_seconds=lease_seconds)
     except LeaseLost:
         log.warning("worker.job_lease_lost job=%s", job["id"])
     return True
 
 
 def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObject,
-              adapter: DraftAdapter, *, lease_seconds: int) -> None:
+              adapter: DraftAdapter | None, *, runtime_mode: str, lease_seconds: int) -> None:
     saved = conn.execute(
         "SELECT outline, blocks, attempts FROM patent.drafts WHERE job_id = %s", (job["id"],),
     ).fetchone()
@@ -139,7 +144,8 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                 last_error = str(error)
                 last_paragraph = error.paragraph_id
             except InferencePaused as error:
-                raise DraftFailed(stage, str(error), paused=True) from None
+                code = str(error)
+                raise DraftFailed(stage, code, paused=code != CONTEXT_LIMIT) from None
             except Exception:
                 # Outage/adapter failure is not invalid output: don't retry it here.
                 raise DraftFailed(stage, "scripted_adapter_failed", paused=True) from None
@@ -153,17 +159,30 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
 
     intake = revision["intake"]
     failure = None
+    versions = revision["versions"]
+    prompt = versions.get("prompt")
+    v2 = prompt == PROMPT_V2
+    frozen_mode = versions.get("inference") if v2 else job["draft_adapter"]
     try:
         if (intake.get("dataClass") != "synthetic" or intake.get("syntheticAttestation") is not True
                 or revision["versions"].get("intake") != (
                     "synthetic-intake-v2" if intake.get("drawings") else "synthetic-intake-v1"
                 )
-                or revision["versions"].get("prompt") != "grounded-draft-v1"):
+                or not (
+                    (prompt == PROMPT_V1 and "schema" not in versions and "inference" not in versions)
+                    or (v2 and versions.get("schema") == WIRE_SCHEMA_V1
+                        and frozen_mode in ("scripted", LIVE_MODE))
+                )):
             raise DraftFailed("outline", "unsupported_scripted_input", blocked=False)
+        selected = adapter if adapter is not None else configured_adapter(
+            conn, job, prompt=prompt, frozen_mode=frozen_mode, runtime_mode=runtime_mode,
+        )
         context = outline_context(intake)
+        scopes = {source["id"]: source["answerTo"]["elementId"] for source in context.sources
+                  if source.get("answerTo")} if v2 else {}
         if outline is None:
-            outline = generate("outline", lambda retry: adapter.outline(deepcopy(context), retry=retry),
-                               lambda value: accepted_outline(value, context))
+            outline = generate("outline", lambda retry: selected.outline(deepcopy(context), retry=retry),
+                               lambda value: accepted_outline(value, context, strict_labels=v2))
             publish("outline", checkpoint=True)
         description: list[JsonObject] = []
         for slot in slot_plan(outline):
@@ -173,9 +192,12 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                     not description or any(block["questions"] for block in blocks.values())
                 ):
                     break
-                scoped = slot_context(slot, context, description)
-                blocks[slot_id] = generate(slot_id, lambda retry: adapter.slot(deepcopy(scoped), retry=retry),
-                                           lambda value: accepted_block(value, scoped, registry=context.drawings))
+                scoped = slot_context(slot, context, description, scope_answers=v2)
+                blocks[slot_id] = generate(
+                    slot_id, lambda retry: selected.slot(deepcopy(scoped), retry=retry),
+                    lambda value: accepted_block(value, scoped, registry=context.drawings,
+                                                 strict_labels=v2, answer_scopes=scopes),
+                )
                 publish(slot_id, checkpoint=True)
             if slot["kind"] == "details":
                 description.extend(blocks[slot_id]["paragraphs"])

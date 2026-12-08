@@ -1,7 +1,7 @@
 import type { ProjectAccess } from "./access";
 import { emailPattern, projectIdPattern } from "./access";
 
-type WorkosConfig = ProjectAccess & { redirectUri: string };
+export type WorkosConfig = ProjectAccess & { redirectUri: string };
 
 export function getWorkosConfig(): WorkosConfig | null {
   try {

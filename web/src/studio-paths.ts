@@ -19,10 +19,11 @@ export function signInPath(job?: string): string {
 }
 
 // Only browser pages can migrate to the new origin, not callbacks, APIs, or mutations.
-export function studioPageRedirect(url: URL, canonicalOrigin?: string): URL | undefined {
+export function studioPageRedirect(url: URL, authOrigin?: string, canonicalOrigin?: string): URL | undefined {
   const { pathname, hostname, searchParams } = url;
   const job = queryTrackingJob(searchParams);
-  const moved = hostname === legacyPilotHost && canonicalOrigin && canonicalOrigin !== url.origin;
+  const moved = hostname === legacyPilotHost && canonicalOrigin && canonicalOrigin === authOrigin &&
+    canonicalOrigin !== url.origin;
   const target = moved ? canonicalOrigin : url.origin;
 
   if (pathname === "/" && job) return new URL(workspacePath(job), target);

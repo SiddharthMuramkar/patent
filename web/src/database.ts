@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import type { EvidenceCommand, EvidenceFollowUp } from "./evidence-followup";
 import type { Intake } from "./intake";
 import type { DraftReview } from "./draft-review";
+import { readDraftProfile, type DraftProfile } from "./draft-profile";
 
 export type Job = {
   jobId: string;
@@ -23,16 +24,21 @@ export type JobStore = {
 };
 
 // Revisions freeze the drafting and template versions used by the worker.
-export const revisionVersions = {
-  intake: "synthetic-intake-v1",
-  profile: "pilot-profile-v1",
-  prompt: "grounded-draft-v1",
-  renderer: "review-docx-v1",
-};
+function revisionVersions(inference: DraftProfile | null) {
+  if (!inference) throw new Error("invalid_draft_profile");
+  return {
+    intake: "synthetic-intake-v1",
+    profile: "pilot-profile-v1",
+    prompt: "grounded-draft-v2",
+    schema: "grounded-outline-slot-v1",
+    renderer: "review-docx-v1",
+    inference,
+  };
+}
 
 const jobColumns = `j.id AS "jobId", j.revision_id AS "revisionId", j.status, j.stage, j.error_code AS "errorCode"`;
 
-export function makePostgresJobStore(pool: Pool): JobStore {
+export function makePostgresJobStore(pool: Pool, profile = readDraftProfile()): JobStore {
   return {
     async evidence(projectId, jobId) {
       const result = await pool.query<{ items: EvidenceFollowUp[] | null }>(
@@ -43,14 +49,15 @@ export function makePostgresJobStore(pool: Pool): JobStore {
     async changeEvidence(projectId, jobId, command) {
       const result = await pool.query<{ status: number; body: Job | null }>(
         `SELECT result_status AS status, result_body AS body FROM patent.change_evidence_followup($1, $2, $3, $4)`,
-        [projectId, jobId, JSON.stringify(command), JSON.stringify(revisionVersions)],
+        [projectId, jobId, JSON.stringify(command), JSON.stringify(command.action === "approve" ? revisionVersions(profile) : {})],
       );
       return result.rows[0] ?? { status: 503, body: null };
     },
     async submit(projectId, intake, drawingFiles = []) {
+      const baseVersions = revisionVersions(profile);
       const frozenVersions = drawingFiles.length ? {
-        ...revisionVersions, intake: "synthetic-intake-v2", renderer: "review-docx-v2",
-      } : revisionVersions;
+        ...baseVersions, intake: "synthetic-intake-v2", renderer: "review-docx-v2",
+      } : baseVersions;
       const snapshot = JSON.stringify(intake);
       const versions = JSON.stringify(frozenVersions);
       const hash = createHash("sha256").update(JSON.stringify([intake, frozenVersions]));

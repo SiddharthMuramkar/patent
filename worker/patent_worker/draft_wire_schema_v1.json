@@ -1,0 +1,138 @@
+{
+  "Outline": {
+    "$defs": {
+      "Id": {
+        "type": "string"
+      },
+      "Ids": {
+        "items": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": "array"
+      },
+      "ShortText": {
+        "type": "string"
+      },
+      "Topic": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "$ref": "#/$defs/ShortText"
+          },
+          "element_ids": {
+            "$ref": "#/$defs/Ids"
+          },
+          "source_ids": {
+            "$ref": "#/$defs/Ids"
+          }
+        },
+        "required": [
+          "name",
+          "element_ids",
+          "source_ids"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "topics": {
+        "items": {
+          "$ref": "#/$defs/Topic"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "topics"
+    ],
+    "type": "object"
+  },
+  "SlotBlock": {
+    "$defs": {
+      "Id": {
+        "type": "string"
+      },
+      "Paragraph": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "$ref": "#/$defs/ParagraphText"
+          },
+          "element_ids": {
+            "$ref": "#/$defs/ParagraphLinks"
+          },
+          "source_ids": {
+            "$ref": "#/$defs/ParagraphLinks"
+          },
+          "paragraph_refs": {
+            "$ref": "#/$defs/ParagraphLinks"
+          },
+          "figure_ids": {
+            "$ref": "#/$defs/ParagraphLinks"
+          }
+        },
+        "required": [
+          "text",
+          "element_ids",
+          "source_ids",
+          "paragraph_refs",
+          "figure_ids"
+        ],
+        "type": "object"
+      },
+      "ParagraphLinks": {
+        "items": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": "array"
+      },
+      "ParagraphText": {
+        "type": "string"
+      },
+      "Question": {
+        "additionalProperties": false,
+        "properties": {
+          "element_id": {
+            "$ref": "#/$defs/Id"
+          },
+          "text": {
+            "$ref": "#/$defs/QuestionText"
+          }
+        },
+        "required": [
+          "element_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "QuestionText": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "slot_id": {
+        "$ref": "#/$defs/Id"
+      },
+      "paragraphs": {
+        "items": {
+          "$ref": "#/$defs/Paragraph"
+        },
+        "type": "array"
+      },
+      "questions": {
+        "items": {
+          "$ref": "#/$defs/Question"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "slot_id",
+      "paragraphs",
+      "questions"
+    ],
+    "type": "object"
+  }
+}

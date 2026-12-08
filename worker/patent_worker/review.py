@@ -60,6 +60,7 @@ def review_report(intake: JsonObject, outline: list[JsonObject] | None,
         **({"answerTo": source["answerTo"]} if "answerTo" in source else {}),
     } for source in intake["excerpts"] if source["approved"]]
     technical_sources = {source["id"] for source in sources if not source["claimTextOnly"]}
+    answer_scopes = {source["id"]: source["answerTo"]["elementId"] for source in sources if source.get("answerTo")}
     findings: list[JsonObject] = []
 
     def finding(code: str, *, severity: str = "block", **location: str) -> None:
@@ -95,19 +96,30 @@ def review_report(intake: JsonObject, outline: list[JsonObject] | None,
             description_paragraphs.extend(paragraphs)
 
     trace = []
+    planned_elements = {element_id for topic in (outline or []) for element_id in topic["elementIds"]}
     for claim in claims:
         for element in claim["elements"]:
             if not element["confirmed"]:
                 continue
             element_id = element["id"]
-            linked = [{
-                "paragraphId": paragraph["id"],
-                "sourceIds": paragraph["sourceIds"],
-                "hasTechnicalSource": bool(technical_sources.intersection(paragraph["sourceIds"])),
-            } for paragraph in detail_paragraphs if element_id in paragraph["elementIds"]]
+            linked = []
+            for paragraph in detail_paragraphs:
+                if element_id not in paragraph["elementIds"]:
+                    continue
+                source_ids = [source_id for source_id in paragraph["sourceIds"]
+                              if answer_scopes.get(source_id, element_id) == element_id]
+                linked.append({"paragraphId": paragraph["id"], "sourceIds": source_ids,
+                               "hasTechnicalSource": bool(technical_sources.intersection(source_ids))})
             trace.append({"claimId": claim["id"], "elementId": element_id, "paragraphs": linked})
             if not any(paragraph["hasTechnicalSource"] for paragraph in linked):
                 finding("element_without_technical_evidence", elementId=element_id)
+            if outline is not None and failure is None and element_id not in planned_elements:
+                # The omission has no Details slot; tie it to the actual outline
+                # checkpoint and derive an ID from the immutable claim ordering.
+                question = {"id": f"outline-q{len(trace):02}", "slotId": "outline", "elementId": element_id,
+                            "text": "What component implements this skipped element, and how does it work?"}
+                questions.append(question)
+                finding("required_gap", slotId="outline", elementId=element_id, questionId=question["id"])
 
     seen: dict[str, str] = {}
     for paragraph in description_paragraphs:

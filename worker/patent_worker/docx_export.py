@@ -10,7 +10,6 @@ from docx.shared import Inches
 from psycopg import Connection
 
 from .draft import JsonObject
-from .review import review_report
 
 MAX_DOCX_BYTES = 4 * 1024 * 1024
 REVIEW_MARK = "Draft — for review, not for filing"
@@ -117,14 +116,13 @@ def render_saved_docx(conn: Connection[JsonObject], project_id: str, revision_id
     """Offline replay against a trusted local snapshot, not an HTTP operation."""
     frozen = conn.execute(
         """
-        SELECT r.intake, r.versions, r.drawing_files, d.outline, d.blocks
+        SELECT r.intake, r.versions, r.drawing_files, d.report
           FROM patent.revisions r JOIN patent.jobs j ON j.revision_id = r.id
           JOIN patent.drafts d ON d.job_id = j.id
          WHERE r.project_id = %s AND r.id = %s AND j.status = 'succeeded'
         """,
         (project_id, revision_id),
     ).fetchone()
-    if frozen is None:
+    if frozen is None or frozen["report"] is None:
         raise ExportBlocked("revision_not_exportable")
-    report = review_report(frozen["intake"], frozen["outline"], frozen["blocks"])
-    return render_docx(frozen["intake"], frozen["versions"], report, frozen["drawing_files"])
+    return render_docx(frozen["intake"], frozen["versions"], frozen["report"], frozen["drawing_files"])

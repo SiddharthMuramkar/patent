@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { liveDraftRequestKiB, readDraftProfile } from "../../src/draft-profile";
 import { trackingJob } from "../../src/studio-paths";
 import { Pilot } from "../pilot";
 import { StudioGate, StudioShell } from "../studio-shell";
@@ -13,7 +14,8 @@ export default async function WorkspacePage({ searchParams }: { searchParams: Pr
   if (session.state !== "owner") return <StudioGate state={session.state} job={job} />;
   return (
     <StudioShell active="workspace">
-      <Pilot projectId={session.config.projectId} initialJobId={job} />
+      <Pilot projectId={session.config.projectId} initialJobId={job}
+        liveRequestKiB={readDraftProfile() === "live-synthetic" ? liveDraftRequestKiB : undefined} />
     </StudioShell>
   );
 }

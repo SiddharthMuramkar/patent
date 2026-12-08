@@ -160,7 +160,9 @@ function ClaimEditor({ claim, index, nextKey, onEdit, onConfirm, onRemove }: {
   );
 }
 
-export function Pilot({ projectId, initialJobId }: { projectId: string; initialJobId?: string }) {
+export function Pilot({ projectId, initialJobId, liveRequestKiB }: {
+  projectId: string; initialJobId?: string; liveRequestKiB?: number;
+}) {
   const sequence = useRef(0);
   const nextKey = () => ++sequence.current;
   const [title, setTitle] = useState("");
@@ -390,7 +392,9 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
           </span>
         </header>
         <p role="status" className={styles.helper}>
-          {statusError || (trackedJob ? statusText[trackedJob.status] : jobId
+          {statusError || (trackedJob?.errorCode === "inference_context_limit"
+            ? "Blocked — live drafting input is too large. Shorten the relevant excerpts and submit a new revision."
+            : trackedJob ? statusText[trackedJob.status] : jobId
             ? "Checking this revision…" : "Create an intake below to start a revision.")}
         </p>
         {trackedJob && (
@@ -445,6 +449,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
                 <p className={styles.eyebrow}>Drafting workspace</p>
                 <h2 id="pilot-intake-title" tabIndex={-1}>New intake</h2>
                 <p className={styles.helper}>Capture the source text, drawings, and approvals. Submission freezes the intake for drafting. Max 2 MiB total.</p>
+                {liveRequestKiB && <p className={styles.helper}>Live drafting allows {liveRequestKiB} KiB per model request, including the prompt and schema. Keep approved excerpts focused. Drawing files are not sent.</p>}
               </div>
               <button type="button" onClick={loadExample}>Load fictional example <span aria-hidden="true">↗</span></button>
             </header>
