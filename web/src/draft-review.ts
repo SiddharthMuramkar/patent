@@ -1,4 +1,5 @@
 import type { Job } from "./database";
+import type { AnswerProvenance } from "./evidence-followup";
 import type { Intake } from "./intake";
 
 export type DraftQuestion = { id: string; slotId: string; elementId: string; text: string };
@@ -8,6 +9,7 @@ export type DraftFinding = {
   severity: "block" | "warning";
   slotId?: string;
   paragraphId?: string;
+  relatedParagraphId?: string;
   elementId?: string;
   questionId?: string;
 };
@@ -16,7 +18,7 @@ export type DraftReport = {
   outcome: "blocked" | "structural_pass";
   title: string;
   claims: Intake["claims"];
-  sources: { id: string; locator: string; text: string; claimTextOnly: boolean }[];
+  sources: { id: string; locator: string; text: string; claimTextOnly: boolean; answerTo?: AnswerProvenance }[];
   sections: {
     slotId: string;
     kind: "background" | "details" | "summary" | "abstract";

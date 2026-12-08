@@ -157,3 +157,8 @@ button:disabled { cursor: not-allowed; opacity: .68; }
 .pilot-review { overflow-wrap: anywhere; }
 .pilot-review h3 { margin-block-start: 1.5rem; }
 .pilot-review h4 { margin-block: 1rem .25rem; }
+
+.pilot-followup { margin-block: .5rem 1rem; }
+.pilot-followup summary { cursor: pointer; min-block-size: 24px; }
+.pilot-followup-form { display: grid; gap: .5rem; justify-items: start; margin-block: .75rem; }
+.pilot-followup-form textarea { inline-size: min(100%, 40rem); }

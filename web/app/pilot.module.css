@@ -322,3 +322,42 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Inventor follow-up is part of the selected evidence or question sheet. */
+.review :global(.pilot-followup) {
+  display: grid;
+  gap: .45rem;
+  margin-block: .55rem .8rem;
+  padding: .65rem .7rem;
+  border: 1px solid var(--rule);
+  background: var(--folio-paper);
+  font-size: .875rem;
+}
+.review details:global(.pilot-followup) { display: block; }
+.review :global(.pilot-followup) summary {
+  color: var(--brass);
+  font-weight: 600;
+  text-underline-offset: .18em;
+}
+.review :global(.pilot-followup) summary:hover { text-decoration: underline; }
+.review :global(.pilot-followup) summary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.review :global(.pilot-followup-form) { margin-block: .65rem .15rem; }
+.review :global(.pilot-followup-form) label { font-weight: 550; }
+.review :global(.pilot-followup-form) :global(.pilot-check) {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-block-size: 2.75rem;
+}
+.review :global(.pilot-followup-form) textarea {
+  inline-size: 100%;
+  padding: .55rem .65rem;
+  border: 1px solid var(--folio-edge);
+  border-radius: .15rem;
+  background: var(--surface);
+  resize: vertical;
+}
+.review :global(.pilot-followup) [role="status"]:empty, .review p[role="status"]:empty { display: none; }

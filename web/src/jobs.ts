@@ -1,4 +1,5 @@
 import { authorizationFailure, type ProjectAccess, type ReadIdentity } from "./access";
+import { readEvidenceCommand } from "./evidence-followup";
 import type { JobStore } from "./database";
 import { readIntake } from "./intake";
 
@@ -36,6 +37,42 @@ export function makeJobOperations(
     return failure ? reply({ error: accessErrors[failure] }, failure) : null;
   }
   return {
+    async evidence(projectId: string, jobId: string): Promise<Response> {
+      const denied = await check(projectId);
+      if (denied) return denied;
+      if (!jobIdPattern.test(jobId)) return reply({ error: accessErrors[404] }, 404);
+      try {
+        const items = await getStore().evidence(projectId, jobId);
+        return items ? reply(items, 200) : reply({ error: accessErrors[404] }, 404);
+      } catch {
+        process.stderr.write("web.evidence_read_failed\n");
+        return reply({ error: accessErrors[503] }, 503);
+      }
+    },
+    async changeEvidence(request: Request, projectId: string, jobId: string): Promise<Response> {
+      const denied = await check(projectId);
+      if (denied) return denied;
+      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Submit from the pilot site." }, 403);
+      if (!jobIdPattern.test(jobId)) return reply({ error: accessErrors[404] }, 404);
+      const errors: Record<number, string> = {
+        400: "Provide valid UTF-8 JSON.",
+        404: accessErrors[404],
+        409: "This evidence edge or answer is no longer available for this action. Reload this revision to check.",
+        413: "The request or resulting intake exceeds the size limit.",
+        415: "Send uncompressed JSON (application/json).",
+        422: "Provide a targeted question or a fictional answer and its confirmation.",
+        503: accessErrors[503],
+      };
+      const result = await readEvidenceCommand(request);
+      if ("status" in result) return reply({ error: errors[result.status] }, result.status);
+      try {
+        const { status, body } = await getStore().changeEvidence(projectId, jobId, result.command);
+        return reply(status === 200 ? body ?? { saved: true } : { error: errors[status] }, status);
+      } catch {
+        process.stderr.write("web.evidence_mutation_failed\n");
+        return reply({ error: accessErrors[503] }, 503);
+      }
+    },
     async submit(request: Request, projectId: string): Promise<Response> {
       const denied = await check(projectId);
       if (denied) return denied;

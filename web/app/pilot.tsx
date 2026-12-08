@@ -405,7 +405,10 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
           </form>
         )}
       </section>
-      {terminal && trackedReview?.report && <RevisionReview key={trackedReview.revisionId} report={trackedReview.report} />}
+      {terminal && trackedReview?.report && (
+        <RevisionReview key={trackedReview.jobId} report={trackedReview.report}
+          evidenceUrl={trackedReview.status === "paused" ? undefined : `${endpoint}/${encodeURIComponent(trackedReview.jobId)}/evidence`} />
+      )}
       {terminal && trackedReview && <RevisionExports projectId={projectId} review={trackedReview} />}
       {terminal && !trackedReview && (
         <p role="status" className={styles.helper}>

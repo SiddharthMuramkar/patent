@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import styles from "./pilot.module.css";
 import type { DraftReport } from "../src/draft-review";
+import { DraftQuestionFollowUp, useEvidenceFollowUps, WeakSourceFollowUp } from "./evidence-follow-up";
 
 const findingText: Record<string, string> = {
   malformed_outline: "The outline did not match the required structure.",
@@ -41,10 +42,32 @@ const sectionState = {
   pending: "Not drafted",
 };
 
-export function RevisionReview({ report }: { report: DraftReport }) {
+function subscribeToHash(listener: () => void) {
+  window.addEventListener("hashchange", listener);
+  return () => window.removeEventListener("hashchange", listener);
+}
+
+function getHash() {
+  return window.location.hash;
+}
+
+function emptyHash() {
+  return "";
+}
+
+export function RevisionReview({ report, evidenceUrl }: { report: DraftReport; evidenceUrl?: string }) {
+  const evidence = useEvidenceFollowUps(evidenceUrl);
+  const workflow = evidenceUrl && evidence.items
+    ? { endpoint: evidenceUrl, items: evidence.items, onSaved: evidence.refresh }
+    : null;
+  const paragraphSlots = new Map(report.sections.flatMap(({ slotId, paragraphs }) =>
+    paragraphs.map(({ id }) => [id, slotId] as const)));
   const [choice, setChoice] = useState<{ elementId: string; paragraphId?: string } | null>(null);
-  const trace = report.trace.find(({ elementId }) => elementId === choice?.elementId) ?? report.trace[0];
-  const paragraph = trace?.paragraphs.find(({ paragraphId }) => paragraphId === choice?.paragraphId) ?? trace?.paragraphs[0];
+  const hash = useSyncExternalStore(subscribeToHash, getHash, emptyHash);
+  const followUpInLink = evidence.items?.find(({ id }) => hash === `#evidence-question-${encodeURIComponent(id)}`);
+  const active = choice ?? followUpInLink;
+  const trace = report.trace.find(({ elementId }) => elementId === active?.elementId) ?? report.trace[0];
+  const paragraph = trace?.paragraphs.find(({ paragraphId }) => paragraphId === active?.paragraphId) ?? trace?.paragraphs[0];
   const sources = new Map(report.sources.map((source) => [source.id, source]));
   const claim = report.claims.find(({ id }) => id === trace?.claimId);
   const element = claim?.elements.find(({ id }) => id === trace?.elementId);
@@ -78,20 +101,34 @@ export function RevisionReview({ report }: { report: DraftReport }) {
               <p className={styles.recordMeta}>
                 {finding.slotId && <>Slot <code>{finding.slotId}</code> </>}
                 {finding.elementId && <>Element <code>{finding.elementId}</code> </>}
-                {finding.paragraphId && <a href={`#paragraph-${encodeURIComponent(finding.paragraphId)}`}>{finding.paragraphId}</a>}
+                {finding.paragraphId && <>Paragraph {paragraphSlots.has(finding.paragraphId)
+                  ? <a href={`#paragraph-${encodeURIComponent(finding.paragraphId)}`}>{finding.paragraphId}</a>
+                  : <code>{finding.paragraphId}</code>} </>}
+                {finding.relatedParagraphId && <>Matches {paragraphSlots.has(finding.relatedParagraphId)
+                  ? <a href={`#paragraph-${encodeURIComponent(finding.relatedParagraphId)}`}>{finding.relatedParagraphId}</a>
+                  : <code>{finding.relatedParagraphId}</code>}</>}
               </p>
             </li>
           ))}</ul>
         ) : <p>No structural findings.</p>}
         <h4>Inventor questions</h4>
+        {evidenceUrl && (
+          <>
+            <p role="status" className={styles.helper}>
+              {evidence.loadError ? "Could not load evidence follow-ups." : !workflow ? "Loading evidence follow-ups…" : null}
+            </p>
+            {evidence.loadError && <button type="button" onClick={evidence.refresh}>Try again</button>}
+          </>
+        )}
         {report.questions.length ? (
           <ul className={styles.findingList}>{report.questions.map((question) => (
             <li key={question.id}>
               <p>{question.text}</p>
               <p className={styles.recordMeta}><code>{question.elementId}</code> / <code>{question.slotId}</code></p>
+              {workflow && <DraftQuestionFollowUp {...workflow} questionId={question.id} />}
             </li>
           ))}</ul>
-        ) : <p>No inventor questions.</p>}
+        ) : <p>{workflow ? "No worker-generated questions. Flag a weak source in the evidence trail to add one." : "No inventor questions."}</p>}
       </section>
 
       <div className={styles.reviewGrid}>
@@ -130,10 +167,17 @@ export function RevisionReview({ report }: { report: DraftReport }) {
               {!paragraph.hasTechnicalSource && <p className={styles.warningText}>No qualifying technical evidence.</p>}
               {paragraph.sourceIds.length ? paragraph.sourceIds.map((id) => {
                 const source = sources.get(id);
-                return source ? <blockquote key={id} className={styles.evidenceQuote}>
-                  <p><code>{id}</code> · {source.locator}</p>
-                  <p className={styles.verbatim}>{source.text}</p>
-                </blockquote> : <p key={id}>Source <code>{id}</code> is unavailable.</p>;
+                const slotId = paragraphSlots.get(paragraph.paragraphId);
+                return source ? (
+                  <div key={`${trace.elementId}:${paragraph.paragraphId}:${id}`}>
+                    <blockquote className={styles.evidenceQuote}>
+                      <p><code>{id}</code> · {source.locator}</p>
+                      <p className={styles.verbatim}>{source.text}</p>
+                    </blockquote>
+                    {workflow && slotId && <WeakSourceFollowUp {...workflow}
+                      target={{ elementId: trace.elementId, paragraphId: paragraph.paragraphId, slotId, sourceId: id }} />}
+                  </div>
+                ) : <p key={id}>Source <code>{id}</code> is unavailable.</p>;
               }) : <p>No approved excerpts were linked.</p>}
             </> : <p>No accepted Detailed Description paragraph.</p>}
           </div> : <p>No claim elements to trace in this revision.</p>}
@@ -178,6 +222,14 @@ export function RevisionReview({ report }: { report: DraftReport }) {
               <section className={styles.documentParagraph} key={source.id} aria-labelledby={`source-${source.id}`}>
                 <h5 id={`source-${source.id}`} tabIndex={-1}><code>{source.id}</code> · {source.locator}</h5>
                 <p className={styles.verbatim}>{source.text}</p>
+                {source.answerTo && (
+                  <p className={styles.recordMeta}>
+                    Approved for <code>{source.answerTo.elementId}</code> in <code>{source.answerTo.slotId}</code>.{" "}
+                    <a href={`?job=${encodeURIComponent(source.answerTo.jobId)}#evidence-question-${encodeURIComponent(source.answerTo.questionId)}`}>
+                      See original inventor question
+                    </a>
+                  </p>
+                )}
                 {source.claimTextOnly && <p className={styles.helper}>This excerpt reproduces claim text and does not qualify as separate evidence.</p>}
               </section>
             ))}
