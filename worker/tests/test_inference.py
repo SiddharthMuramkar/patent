@@ -1,5 +1,6 @@
 """Synthetic-only tests exercising the worker and real SDK serialization, never a socket."""
 
+from base64 import b64decode
 from hashlib import sha256
 import json
 import os
@@ -59,13 +60,24 @@ class InferenceTests(unittest.TestCase):
         with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
             admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(cls.dbname)))
 
-    def add_job(self, project=None, *, excerpt_suffix=""):
+    def add_job(self, project=None, *, excerpt_suffix="", drawings=False):
         project = project or f"fixture-{uuid4().hex}"
         fixture = json.loads((ROOT / "web/fixtures/synthetic-intake.json").read_text())
         fixture["excerpts"][0]["text"] += excerpt_suffix
+        versions = VERSIONS.copy()
+        files = []
+        if drawings:
+            fixture["drawings"] = [{"id": "D10", "label": "Figure 10",
+                                    "description": "Front view of the striped ramp.", "mime": "image/png",
+                                    "width": 2, "height": 2}]
+            versions.update(intake="synthetic-intake-v2", renderer="review-docx-v2")
+            files.append(b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGO4w8UFRAwQCgAdlgPBeyIiHAAAAABJRU5ErkJggg=="
+            ))
         revision = self.owner.execute(
-            "INSERT INTO patent.revisions (project_id, fingerprint, intake, versions) VALUES (%s, %s, %s, %s) RETURNING id",
-            (project, uuid4().hex, Jsonb(fixture), Jsonb(VERSIONS)),
+            """INSERT INTO patent.revisions (project_id, fingerprint, intake, versions, drawing_files)
+               VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+            (project, uuid4().hex, Jsonb(fixture), Jsonb(versions), files),
         ).fetchone()
         return self.owner.execute(
             "INSERT INTO patent.jobs (revision_id) VALUES (%s) RETURNING id",
@@ -138,7 +150,7 @@ class InferenceTests(unittest.TestCase):
             ]})
         return self.reply({"slot_id": context["slot_id"], "questions": [], "paragraphs": [{
             "text": "The tray catches rolling toy pieces, and its cushioned edge arrests their motion.",
-            "element_ids": ["C1.E1", "C2.E1"], "source_ids": ["S1", "S2"], "paragraph_refs": [],
+            "element_ids": ["C1.E1", "C2.E1"], "source_ids": ["S1", "S2"], "paragraph_refs": [], "figure_ids": [],
         }]})
 
     def test_exact_native_wire_contract_and_minimal_context(self):
@@ -185,6 +197,31 @@ class InferenceTests(unittest.TestCase):
                 self.assertEqual(len(context["description"]), 1)
             else:
                 self.assertIn("so felt moons roll down", raw)
+
+    def test_only_supplied_drawing_metadata_leaves_worker(self):
+        project = "approved-drawing-project"
+        self.opt_in(project, self.approve_route())
+        job = self.add_job(project, drawings=True)
+        scoped = []
+
+        def handler(request):
+            raw = request.content.decode()
+            for forbidden in ("iVBORw0K", "image/png", "base64", "drawing_files", '"width"', '"height"'):
+                self.assertNotIn(forbidden, raw)
+            body = json.loads(raw)
+            context = json.loads(body["messages"][-1]["content"])
+            scoped.append((context.get("kind"), context.get("drawings", [])))
+            if context.get("kind") == "details":
+                definitions = body["response_format"]["json_schema"]["schema"]["$defs"]
+                self.assertIn("figure_ids", definitions["Paragraph"]["required"])
+            return self.generated(request)
+
+        self.run_worker(handler)
+        self.assertEqual(self.status(job), ("succeeded", "review", None))
+        sample = {"id": "D10", "label": "Figure 10", "description": "Front view of the striped ramp."}
+        self.assertEqual(scoped, [
+            (None, []), ("background", [sample]), ("details", [sample]), ("summary", []), ("abstract", []),
+        ])
 
     def test_key_approval_and_opt_in_do_not_authorize_other_projects_or_runtimes(self):
         route = self.approve_route()

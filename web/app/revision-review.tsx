@@ -9,7 +9,9 @@ const findingText: Record<string, string> = {
   unknown_element: "The response used an element not confirmed for this slot.",
   unknown_source: "The response used a source not approved for this slot.",
   missing_links: "The paragraph is missing the required element or source links.",
-  raw_reference: "The response used a raw reference instead of a linked paragraph ID.",
+  raw_reference: "The response spelled out a reference instead of using a linked paragraph or drawing ID.",
+  invalid_figure_reference: "The response referred to a drawing not available to this section.",
+  invalid_frozen_drawings: "Frozen drawing files could not be rendered. No file was saved for this revision.",
   invalid_paragraph_reference: "The response referred to an unavailable paragraph.",
   missing_outline: "The outline is missing.",
   missing_slot: "This required slot does not have accepted prose.",
@@ -38,6 +40,8 @@ const sectionState = {
 };
 
 export function RevisionReview({ report }: { report: DraftReport }) {
+  const acceptedParagraphs = new Set(report.sections.flatMap(({ paragraphs }) => paragraphs.map(({ id }) => id)));
+  const drawings = new Map(report.drawings?.map((drawing) => [drawing.id, drawing]));
   return (
     <section className="pilot-progress pilot-review" aria-labelledby="pilot-review-title">
       <h2 id="pilot-review-title">Draft review</h2>
@@ -55,7 +59,9 @@ export function RevisionReview({ report }: { report: DraftReport }) {
             {findingText[finding.code] ?? "Review this finding."}
             {finding.slotId && <> Slot: <code>{finding.slotId}</code>.</>}
             {finding.elementId && <> Element: <code>{finding.elementId}</code>.</>}
-            {finding.paragraphId && <> <a href={`#paragraph-${finding.paragraphId}`}>{finding.paragraphId}</a>.</>}
+            {finding.paragraphId && <> Paragraph: {acceptedParagraphs.has(finding.paragraphId)
+              ? <a href={`#paragraph-${finding.paragraphId}`}>{finding.paragraphId}</a>
+              : <code>{finding.paragraphId}</code>}.</>}
           </li>
         ))}</ul>
       ) : <p>No structural findings.</p>}
@@ -94,6 +100,11 @@ export function RevisionReview({ report }: { report: DraftReport }) {
           {section.paragraphs.map((paragraph) => (
             <div key={paragraph.id} id={`paragraph-${paragraph.id}`}>
               <p className="pilot-span"><code>{paragraph.id}</code> — {paragraph.text}</p>
+              {paragraph.figureIds?.length ? (
+                <p>Drawings: {paragraph.figureIds.map((id, index) => (
+                  <span key={id}>{index > 0 ? ", " : ""}<a href={`#drawing-${id}`}>{drawings.get(id)?.label ?? id}</a></span>
+                ))}</p>
+              ) : null}
               {paragraph.paragraphRefs.length > 0 && (
                 <p>References: {paragraph.paragraphRefs.map((id, index) => (
                   <span key={id}>{index > 0 ? ", " : ""}<a href={`#paragraph-${id}`}>{id}</a></span>
@@ -104,6 +115,17 @@ export function RevisionReview({ report }: { report: DraftReport }) {
         </section>
       ))}
 
+      {report.drawings?.length ? (
+        <>
+          <h3>Supplied drawings</h3>
+          <ol>{report.drawings.map((drawing) => (
+            <li key={drawing.id} id={`drawing-${drawing.id}`}>
+              <strong>{drawing.label}</strong> · <code>{drawing.id}</code>
+              <p className="pilot-span">{drawing.description}</p>
+            </li>
+          ))}</ol>
+        </>
+      ) : null}
       <h3>Verbatim claims</h3>
       {report.claims.map((claim) => (
         <section key={claim.id} aria-labelledby={`claim-${claim.id}`}>

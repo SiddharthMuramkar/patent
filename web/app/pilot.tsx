@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import example from "../fixtures/synthetic-intake.json";
+import { DrawingIntake, drawingPayload, type DrawingEntry } from "./drawing-intake";
 import { RevisionReview } from "./revision-review";
 import { RevisionExports } from "./revision-exports";
 import type { DraftReview } from "../src/draft-review";
@@ -34,8 +35,8 @@ function isPending(job: Job) {
 
 function problemPath(path: string) {
   return path
-    .replace(/^(claims|excerpts|glossary)\.(\d+)/, (_, list, i) =>
-      `${({ claims: "Claim", excerpts: "Excerpt", glossary: "Glossary entry" } as Record<string, string>)[list]} ${Number(i) + 1}`)
+    .replace(/^(claims|excerpts|glossary|drawings)\.(\d+)/, (_, list, i) =>
+      `${({ claims: "Claim", excerpts: "Excerpt", glossary: "Glossary entry", drawings: "Drawing" } as Record<string, string>)[list]} ${Number(i) + 1}`)
     .replace(/\.elements\.(\d+)/, (_, i) => ` / element ${Number(i) + 1}`)
     .replaceAll(".", " / ");
 }
@@ -147,6 +148,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
   const [claims, setClaims] = useState<Claim[]>([]);
   const [excerpts, setExcerpts] = useState<Excerpt[]>([]);
   const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
+  const [drawings, setDrawings] = useState<DrawingEntry[]>([]);
   const [attested, setAttested] = useState(false);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -273,6 +275,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
     })));
     setExcerpts(example.excerpts.map((excerpt) => ({ ...excerpt, key: nextKey(), approved: false })));
     setGlossary(example.glossary.map((entry) => ({ ...entry, key: nextKey() })));
+    setDrawings([]);
     changed();
   }
 
@@ -299,11 +302,18 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
     setProblem(null);
     setPending(true);
     try {
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(drawings.length ? { ...intake, drawings: await drawingPayload(drawings, intake) } : intake);
+      } catch (error) {
+        setProblem({ error: error instanceof Error ? error.message : "Could not prepare the drawing files." });
+        return;
+      }
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         cache: "no-store",
-        body: JSON.stringify(intake),
+        body: serialized,
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
@@ -368,7 +378,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
       <form action={endpoint} method="post" aria-labelledby="pilot-intake-title" onSubmit={submit}>
         <fieldset className="pilot-intake" disabled={pending}>
           <legend id="pilot-intake-title">New intake</legend>
-          <p>Capture the supplied text and approvals. Submission freezes a revision for scripted drafting. Max 2 MiB; no external inference.</p>
+          <p>Capture supplied text, optional drawings and approvals. Submission freezes a revision for review. Max 2 MiB total.</p>
           <button type="button" onClick={loadExample}>Load fictional example</button>
           <label className="pilot-title" htmlFor="pilot-title">Working title
             <input id="pilot-title" name="title" value={title} required onChange={(event) => { changed(); setTitle(event.target.value); }} />
@@ -467,6 +477,11 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
               setGlossary([...glossary, { key: nextKey(), term: "", definition: "" }]);
             }}>Add term</button>
           </section>
+          <DrawingIntake drawings={drawings} nextKey={nextKey} onChange={(entries) => {
+            changed();
+            setDrawings(entries);
+          }} />
+
           <div className="pilot-submit">
             <label className="pilot-check">
               <input type="checkbox" name="syntheticAttestation" required checked={attested}

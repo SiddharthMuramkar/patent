@@ -97,6 +97,47 @@ test("caps the raw UTF-8 request, including when Content-Length is absent", asyn
   assert.equal((await operations.submit(request, projectId)).status, 413);
 });
 
+const suppliedDrawings = [
+  { id: "D9", label: "Figure 9", description: "A front view of the striped ramp.", mime: "image/png", approved: true,
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGO4w8UFRAwQCgAdlgPBeyIiHAAAAABJRU5ErkJggg==" },
+  { id: "D2", label: "Figure 2", description: "A side view of the felt stop.", mime: "image/png", approved: true,
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNgSLkDQhAKAB+eBQHc+7P8AAAAAElFTkSuQmCC" },
+];
+
+test("rejects oversized drawing bytes and a forged on-wire body before storage", async () => {
+  const operations = makeJobOperations(config, async () => owner, () => {
+    throw new Error("Oversized intake must not connect to storage.");
+  });
+  const drawing = { ...suppliedDrawings[0], data: Buffer.alloc(2 * 1024 * 1024).toString("base64") };
+  const raw = await operations.submit(newRequest({ ...fixture, drawings: [drawing] }), projectId);
+  assert.equal(raw.status, 413);
+  assert.match((await raw.json()).error, /2 MiB.*drawing/i);
+  const wire = newRequest({ ...fixture, title: " ".repeat(4 * 1024 * 1024) });
+  assert.equal(wire.headers.has("content-length"), false);
+  assert.equal((await operations.submit(wire, projectId)).status, 413);
+});
+
+test("requires approval, unambiguous drawing labels, and complete raster files", async () => {
+  const operations = makeJobOperations(config, async () => owner, () => {
+    throw new Error("Invalid drawings must not connect to storage.");
+  });
+  const [first, second] = suppliedDrawings;
+  for (const [drawings, path] of [
+    [[{ ...first, approved: false }], "drawings.0.approved"],
+    [[first, { ...second, id: first.id }], "drawings.1.id"],
+    [[first, { ...second, label: first.label.toLowerCase() }], "drawings.1.label"],
+    [[{ ...first, data: first.data.slice(0, -16) }], "drawings.0.data"],
+    [[{ ...first, mime: "image/jpeg" }], "drawings.0.data"],
+    [[{ ...first, mime: "image/svg+xml" }], "drawings.0.mime"],
+  ] as const) {
+    const response = await operations.submit(newRequest({ ...fixture, drawings }), projectId);
+    assert.equal(response.status, 422);
+    const result = await response.json();
+    assert.ok(result.issues.some((issue: { path: string }) => issue.path === path));
+    assert.doesNotMatch(JSON.stringify(result), /Figure 9|iVBORw0K/);
+  }
+});
+
 test("cross-origin POSTs are rejected before reading any intake", async () => {
   const operations = makeJobOperations(config, async () => owner, () => {
     throw new Error("Cross-origin submit must not connect to storage.");
@@ -136,13 +177,17 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   await schema.query(await readFile(new URL("../../db/migrations/002_grounded_drafts.sql", import.meta.url), "utf8"));
   const operations = makeJobOperations(config, async () => owner, () => makePostgresJobStore(web));
   // Seed the status the old worker wrote before applying the forward migration.
-  const legacy = await (await operations.submit(newRequest({ ...fixture, title: "Legacy adapter failure" }), projectId)).json() as Job;
-  await schema.query(
-    "UPDATE patent.jobs SET status = 'failed', stage = 'details-02', error_code = 'scripted_adapter_failed' WHERE id = $1",
-    [legacy.jobId],
-  );
+  const legacy = (await schema.query<Job>(`
+    WITH old_revision AS (
+      INSERT INTO patent.revisions (project_id, fingerprint, intake, versions)
+      VALUES ($1, 'legacy-adapter-failure', $2, '{}') RETURNING id
+    )
+    INSERT INTO patent.jobs (revision_id, status, stage, error_code)
+      SELECT id, 'failed', 'details-02', 'scripted_adapter_failed' FROM old_revision
+    RETURNING id AS "jobId", revision_id AS "revisionId"`, [projectId, fixture])).rows[0];
   await schema.query(await readFile(new URL("../../db/migrations/015_recovery.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/016_docx.sql", import.meta.url), "utf8"));
+  await schema.query(await readFile(new URL("../../db/migrations/017_drawings.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/019_inference_gate.sql", import.meta.url), "utf8"));
   assert.deepEqual(await (await operations.status(projectId, legacy.jobId)).json(), {
     ...legacy, status: "paused", stage: "details-02", errorCode: "scripted_adapter_failed",
@@ -194,6 +239,9 @@ if scenario in ("export-at-limit", "export-too-large"):
 
 class Script(ScriptedAdapter):
     def outline(self, context, *, retry):
+        if scenario in ("drawings", "raw-figure", "raw-figure-id", "dangling-figure"):
+            assert all(set(drawing) == {"id", "label", "description"} for drawing in context.drawings)
+            assert [drawing["id"] for drawing in context.drawings] == ["D9", "D2"]
         assert context.claims[0]["text"] == "1. A toy with a striped ramp."
         if scenario == "delayed-pass":
             time.sleep(0.9)
@@ -216,6 +264,15 @@ class Script(ScriptedAdapter):
             result["paragraphs"][0]["text"] = "Stale response must never be published."
         if scenario == "exception":
             raise RuntimeError("private-content-canary")
+        if scenario == "drawings":
+            assert any(drawing["description"] == "A side view of the felt stop." for drawing in context.drawings)
+            result["paragraphs"][0]["figure_ids"] = ["D2"]
+        if scenario == "raw-figure":
+            result["paragraphs"][0]["text"] = "As shown in FIG. 2, the felt lines the tray."
+        if scenario == "raw-figure-id":
+            result["paragraphs"][0]["text"] = "As shown in D2, the felt lines the tray."
+        if scenario == "dangling-figure":
+            result["paragraphs"][0]["figure_ids"] = ["NOT_SUPPLIED"]
         if scenario == "wrong-slot":
             result["slot_id"] = "claims"
         if scenario == "malformed":
@@ -424,7 +481,7 @@ poll_queue({"conninfo": os.environ["PATENT_TEST_WORKER_DATABASE_URL"]}, max_idle
     assert.match(logs, /worker\.queue_poll .*polls=1 idle=1 claimed=0 failures=0 next_poll_seconds=2/);
   });
 
-  async function reviewScenario(scenario: string, input = fixture) {
+  async function reviewScenario(scenario: string, input: typeof fixture & { drawings?: typeof suppliedDrawings } = fixture) {
     const submitted = await operations.submit(newRequest({ ...input, title: `Synthetic case: ${scenario}` }), projectId);
     assert.equal(submitted.status, 200);
     const queued = await submitted.json() as Job;
@@ -605,6 +662,57 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], row_factory=dict_row
     }
   });
 
+  await t.test("freezes private drawings, renders labels in registry order and replays the exact revision", async () => {
+    const { job, report } = await reviewScenario("drawings", { ...fixture, drawings: suppliedDrawings });
+    assert.equal(job.status, "succeeded");
+    assert.deepEqual(report.drawings, suppliedDrawings.map(({ id, label, description }) => ({ id, label, description })));
+    assert.doesNotMatch(JSON.stringify(report), /iVBORw0K|image\/png/);
+    const output = await operations.download(projectId, job.revisionId);
+    assert.equal(output.status, 200);
+    const expected = inspectDrawingDocx(Buffer.from(await output.arrayBuffer()));
+    assert.deepEqual(expected.headings, [
+      "Background", "Summary", "Brief Description of Drawings", "Detailed Description", "Claims", "Abstract", "Drawings",
+    ]);
+    assert.deepEqual(expected.images, suppliedDrawings.map(({ data }) => data));
+    assert.match(expected.text.join("\n"), /Figure 9 — A front view of the striped ramp\.\nFigure 2 — A side view of the felt stop\./);
+    assert.match(expected.text.join("\n"), /\[0002\].+\(See Figure 2\.\)/);
+    assert.equal((await operations.download("other-project", job.revisionId)).status, 404);
+
+    const swapped = [
+      { ...suppliedDrawings[0], data: suppliedDrawings[1].data },
+      { ...suppliedDrawings[1], data: suppliedDrawings[0].data },
+    ];
+    const { job: changedDrawings } = await reviewScenario("drawings", { ...fixture, drawings: swapped });
+    assert.equal(changedDrawings.status, "succeeded");
+    assert.notEqual(changedDrawings.revisionId, job.revisionId);
+    const replay = spawnSync("uv", ["run", "--locked", "--offline", "--directory", "../worker", "python", "-c", `
+import os, sys
+from psycopg import connect
+from psycopg.rows import dict_row
+from patent_worker.docx_export import render_saved_docx
+with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], row_factory=dict_row) as conn:
+    sys.stdout.buffer.write(render_saved_docx(conn, sys.argv[1], sys.argv[2]))
+`, projectId, job.revisionId], {
+      env: { ...process.env, PATENT_TEST_WORKER_DATABASE_URL: dsn("patent_worker") },
+    });
+    assert.equal(replay.status, 0, replay.stderr.toString());
+    assert.deepEqual(inspectDrawingDocx(replay.stdout), expected);
+    const noDrawings = inspectDrawingDocx(Buffer.from(await (await operations.download(projectId, first.revisionId)).arrayBuffer()));
+    assert.ok(!noDrawings.headings.includes("Brief Description of Drawings"));
+    assert.deepEqual(noDrawings.images, []);
+  });
+
+  await t.test("raw and dangling drawing references are located blockers with no current DOCX", async () => {
+    for (const [scenario, code] of [["raw-figure", "raw_reference"], ["raw-figure-id", "raw_reference"], ["dangling-figure", "invalid_figure_reference"]] as const) {
+      const { job, report } = await reviewScenario(scenario, { ...fixture, drawings: suppliedDrawings });
+      assert.equal(job.status, "blocked");
+      assert.ok(report.findings.some((item) => item.code === code && item.severity === "block" &&
+        item.slotId === "details-02" && item.paragraphId === "details-02-p01"));
+      assert.equal(job.exports.current, false);
+      assert.equal((await operations.download(projectId, job.revisionId)).status, 404);
+    }
+  });
+
   await t.test("serves exactly 4 MiB as raw DOCX, and blocks a package one byte over", async () => {
     const input = structuredClone(fixture);
     input.claims[1].text += " Test padding: " + "&".repeat(670_000);
@@ -656,6 +764,34 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as docx:
                     text.append("\r")
         result.append(["" if style is None else style.attrib[f"{namespace}val"], "".join(text)])
     print(json.dumps(result))
+`], { input: bytes, encoding: "utf8" });
+  assert.equal(extracted.status, 0, extracted.stderr);
+  return JSON.parse(extracted.stdout);
+}
+
+
+function inspectDrawingDocx(bytes: Buffer): { headings: string[]; text: string[]; images: string[] } {
+  const extracted = spawnSync("uv", ["run", "--locked", "--offline", "--directory", "../worker", "python", "-c", `
+import base64, io, json, sys, zipfile
+from xml.etree import ElementTree as ET
+namespaces = {"w":"http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+              "a":"http://schemas.openxmlformats.org/drawingml/2006/main",
+              "r":"http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as docx:
+    xml = ET.fromstring(docx.read("word/document.xml"))
+    targets = {link.attrib["Id"]: link.attrib["Target"]
+               for link in ET.fromstring(docx.read("word/_rels/document.xml.rels"))
+               if link.attrib["Type"].endswith("/image")}
+    text, headings = [], []
+    for p in xml.findall("./w:body/w:p", namespaces):
+        body = "".join(t.text or "" for t in p.findall(".//w:t", namespaces))
+        text.append(body)
+        style = p.find("./w:pPr/w:pStyle", namespaces)
+        if style is not None and style.attrib["{" + namespaces["w"] + "}val"] == "Heading1":
+            headings.append(body)
+    images = [base64.b64encode(docx.read("word/" + targets[blip.attrib["{" + namespaces["r"] + "}embed"]])).decode()
+              for blip in xml.findall(".//a:blip", namespaces)]
+    print(json.dumps({"headings": headings, "text": text, "images": images}))
 `], { input: bytes, encoding: "utf8" });
   assert.equal(extracted.status, 0, extracted.stderr);
   return JSON.parse(extracted.stdout);

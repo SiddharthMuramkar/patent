@@ -12,7 +12,7 @@ export type Job = {
 };
 
 export type JobStore = {
-  submit(projectId: string, intake: Intake): Promise<Job>;
+  submit(projectId: string, intake: Intake, drawingFiles?: Buffer[]): Promise<Job>;
   resume(projectId: string, jobId: string): Promise<Job | null>;
   status(projectId: string, jobId: string): Promise<Job | null>;
   review(projectId: string, jobId: string): Promise<DraftReview | null>;
@@ -31,20 +31,25 @@ const jobColumns = `j.id AS "jobId", j.revision_id AS "revisionId", j.status, j.
 
 export function makePostgresJobStore(pool: Pool): JobStore {
   return {
-    async submit(projectId, intake) {
+    async submit(projectId, intake, drawingFiles = []) {
+      const frozenVersions = drawingFiles.length ? {
+        ...revisionVersions, intake: "synthetic-intake-v2", renderer: "review-docx-v2",
+      } : revisionVersions;
       const snapshot = JSON.stringify(intake);
-      const versions = JSON.stringify(revisionVersions);
-      const fingerprint = createHash("sha256").update(JSON.stringify([intake, revisionVersions])).digest("hex");
+      const versions = JSON.stringify(frozenVersions);
+      const hash = createHash("sha256").update(JSON.stringify([intake, frozenVersions]));
+      for (const bytes of drawingFiles) hash.update(createHash("sha256").update(bytes).digest());
+      const fingerprint = hash.digest("hex");
       const client = await pool.connect();
       let discard = false;
       try {
         await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
         const revision = await client.query<{ id: string }>(
-          `INSERT INTO patent.revisions (project_id, fingerprint, intake, versions)
-           VALUES ($1, $2, $3, $4)
+          `INSERT INTO patent.revisions (project_id, fingerprint, intake, versions, drawing_files)
+           VALUES ($1, $2, $3, $4, $5)
            ON CONFLICT (project_id, fingerprint) DO NOTHING
            RETURNING id`,
-          [projectId, fingerprint, snapshot, versions],
+          [projectId, fingerprint, snapshot, versions, drawingFiles],
         );
         if (revision.rows[0]) {
           await client.query("INSERT INTO patent.jobs (revision_id) VALUES ($1)", [revision.rows[0].id]);

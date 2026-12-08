@@ -43,7 +43,7 @@ export function makeJobOperations(
         return reply({ error: result.error, issues: result.issues }, result.status);
       }
       try {
-        return reply(await getStore().submit(projectId, result.intake), 200);
+        return reply(await getStore().submit(projectId, result.intake, result.drawingFiles), 200);
       } catch {
         process.stderr.write("web.job_submit_failed\n");
         return reply({ error: accessErrors[503] }, 503);
