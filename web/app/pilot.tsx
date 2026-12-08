@@ -5,6 +5,7 @@ import example from "../fixtures/synthetic-intake.json";
 import { DrawingIntake, drawingPayload, type DrawingEntry } from "./drawing-intake";
 import { RevisionReview } from "./revision-review";
 import { RevisionExports } from "./revision-exports";
+import styles from "./pilot.module.css";
 import type { DraftReview } from "../src/draft-review";
 import type { Job } from "../src/database";
 import type { Intake, IntakeIssue } from "../src/intake";
@@ -22,12 +23,30 @@ type Problem = { error: string; issues?: IntakeIssue[] };
 
 const statusText = {
   queued: "Queued — waiting for the background worker.",
-  running: "Running — the background worker is checking this revision.",
+  running: "Drafting — the background worker is assembling this revision.",
   succeeded: "Complete — the draft is ready for review.",
   blocked: "Blocked — see the revision findings.",
   failed: "Failed — the worker did not finish this revision.",
   paused: "Paused — resume on the same revision when ready.",
 } satisfies Record<Job["status"], string>;
+
+const statusTitle = {
+  queued: "Queued",
+  running: "Drafting",
+  succeeded: "Ready for review",
+  blocked: "Blocked",
+  failed: "Failed",
+  paused: "Paused",
+} satisfies Record<Job["status"], string>;
+
+function stageTitle(stage: string) {
+  if (stage.startsWith("details-")) return "Detailed description";
+  return ({
+    queued: "Waiting to start", outline: "Planning an outline", background: "Drafting background",
+    drawings: "Describing drawings", summary: "Drafting summary", abstract: "Drafting abstract",
+    review: "Checking the draft", export: "Preparing the DOCX",
+  } as Record<string, string>)[stage] ?? stage;
+}
 
 function isPending(job: Job) {
   return job.status === "queued" || job.status === "running";
@@ -325,6 +344,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
       const current = await response.json() as Job;
       const url = new URL(window.location.href);
       url.search = "";
+      url.hash = "";
       url.searchParams.set("job", current.jobId);
       window.history.replaceState(null, "", url);
       setStatusError("");
@@ -340,169 +360,240 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
   }
 
   return (
-    <div className="pilot-workspace">
-      <div className="pilot-banner">
-        <span className="pilot-kicker">Synthetic data only</span>
-        <p>Use fictional examples. Never enter real claims, inventor notes, drawings, or confidential material.</p>
-      </div>
-      <section className="pilot-progress" aria-labelledby="pilot-progress-title">
-        <h2 id="pilot-progress-title" ref={revisionHeading} tabIndex={-1}>Revision status</h2>
-        <p role="status">
-          {statusError || (trackedJob ? statusText[trackedJob.status] : jobId ? "Checking this revision…" : "No revision is being tracked.")}
+    <div className={`pilot-workspace ${styles.workspace}`}>
+      <header className={styles.workspaceTitle}>
+        <div>
+          <p className={styles.eyebrow}>Private workspace / Owner desk</p>
+          <h1>Drafting workspace</h1>
+          <p className={styles.helper}>Prepare the record, check the evidence, and export the reviewed revision.</p>
+        </div>
+        <a href="#pilot-intake-title" className={styles.strongAction}>
+          New intake <span aria-hidden="true">↘</span>
+        </a>
+      </header>
+      <aside className={styles.restriction} aria-label="Workspace restriction">
+        <span aria-hidden="true" className={styles.seal}>✦</span>
+        <div>
+          <p className={styles.eyebrow}>Synthetic data only</p>
+          <p>Use fictional examples. Never enter real claims, inventor notes, drawings, or confidential material.</p>
+        </div>
+      </aside>
+
+      <section className={styles.statusSheet} data-idle={!jobId} id="revision-status" aria-labelledby="pilot-progress-title">
+        <header className={styles.sheetHeading}>
+          <div>
+            <p className={styles.eyebrow}>01 / Revision register</p>
+            <h2 id="pilot-progress-title" ref={revisionHeading} tabIndex={-1}>Revision status</h2>
+          </div>
+          <span className={styles.statusStamp} data-tone={trackedJob?.status ?? (statusError ? "failed" : undefined)}>
+            {trackedJob ? statusTitle[trackedJob.status] : statusError ? "Status unavailable" : jobId ? "Tracking" : "Ready for intake"}
+          </span>
+        </header>
+        <p role="status" className={styles.helper}>
+          {statusError || (trackedJob ? statusText[trackedJob.status] : jobId
+            ? "Checking this revision…" : "Create an intake below to start a revision.")}
         </p>
         {trackedJob && (
-          <div className="pilot-job-meta">
-            <span>Revision <code>{trackedJob.revisionId}</code></span>
-            <span>Stage <code>{trackedJob.stage}</code></span>
-            {trackedJob.errorCode && <span>Code <code>{trackedJob.errorCode}</code></span>}
-            <a href={`?job=${encodeURIComponent(trackedJob.jobId)}`}>Open tracking link</a>
+          <dl className={styles.statusMeta}>
+            <div><dt>Revision</dt><dd><code>{trackedJob.revisionId}</code></dd></div>
+            <div><dt>Worker stage</dt><dd>{stageTitle(trackedJob.stage)}</dd></div>
+            {trackedJob.errorCode && <div><dt>Failure code</dt><dd><code>{trackedJob.errorCode}</code></dd></div>}
+          </dl>
+        )}
+        {trackedJob && (
+          <div className={styles.statusActions}>
+            <a href={`?job=${encodeURIComponent(trackedJob.jobId)}`}>Open tracking link <span aria-hidden="true">↗</span></a>
+            {trackedReview?.report && <a href="#pilot-review-title">Go to draft review <span aria-hidden="true">↓</span></a>}
           </div>
         )}
         {trackedJob?.status === "paused" && (
-          <form action={`${endpoint}/${encodeURIComponent(trackedJob.jobId)}/resume`} method="post"
+          <form className={styles.resume} action={`${endpoint}/${encodeURIComponent(trackedJob.jobId)}/resume`} method="post"
             aria-label="Resume paused revision" onSubmit={resume}>
             <p>Accepted sections carry over. To change the intake, submit a new revision below.</p>
-            <button type="submit" disabled={resumePending}>{resumePending ? "Resuming…" : "Resume revision"}</button>
+            <button className={styles.strongAction} type="submit" disabled={resumePending}>{resumePending ? "Resuming…" : "Resume revision"}</button>
             <p className="pilot-error" role="status">{resumeError?.jobId === trackedJob.jobId ? resumeError.message : null}</p>
           </form>
         )}
       </section>
-      {terminal && trackedReview && <RevisionExports projectId={projectId} review={trackedReview} />}
       {terminal && trackedReview?.report && (
         <RevisionReview key={trackedReview.jobId} report={trackedReview.report}
           evidenceUrl={trackedReview.status === "paused" ? undefined : `${endpoint}/${encodeURIComponent(trackedReview.jobId)}/evidence`} />
       )}
+      {terminal && trackedReview && <RevisionExports projectId={projectId} review={trackedReview} />}
       {terminal && !trackedReview && (
-        <p role="status">
+        <p role="status" className={styles.helper}>
           {reviewError === jobId ? "Could not load the review. Reload the tracking link to try again." : "Loading draft review…"}
         </p>
       )}
-      {terminal && trackedReview && !trackedReview.report && <p>No draft review is available for this revision.</p>}
-      <form action={endpoint} method="post" aria-labelledby="pilot-intake-title" onSubmit={submit}>
-        <fieldset className="pilot-intake" disabled={pending}>
-          <legend id="pilot-intake-title">New intake</legend>
-          <p>Capture supplied text, optional drawings and approvals. Submission freezes a revision for review. Max 2 MiB total.</p>
-          <button type="button" onClick={loadExample}>Load fictional example</button>
-          <label className="pilot-title" htmlFor="pilot-title">Working title
-            <input id="pilot-title" name="title" value={title} required onChange={(event) => { changed(); setTitle(event.target.value); }} />
-          </label>
+      {terminal && trackedReview && !trackedReview.report && <p className={styles.helper}>No draft review is available for this revision.</p>}
 
-          <section className="pilot-section" aria-labelledby="pilot-claims-title">
-            <h3 id="pilot-claims-title">1. Claims and elements</h3>
-            <p className="pilot-hint">Enter claims in order and confirm each exact text span separately.</p>
-            {claims.map((claim, index) => (
-              <ClaimEditor key={claim.key} claim={claim} index={index} nextKey={nextKey}
-                onEdit={(updated) => { changed(); setClaims(claims.map((item) => item.key === claim.key ? updated : item)); }}
-                onConfirm={(updated) => { setProblem(null); setClaims(claims.map((item) => item.key === claim.key ? updated : item)); }}
-                onRemove={() => { changed(); setClaims(claims.filter((item) => item.key !== claim.key)); }} />
-            ))}
-            <button type="button" onClick={() => {
-              changed();
-              const key = nextKey();
-              setClaims([...claims, { key, id: `C${key}`, number: String(claims.length + 1), text: "", parentIds: "", elements: [] }]);
-            }}>Add claim</button>
-          </section>
+      <div className={styles.intakeLayout}>
+        <nav className={styles.stepNav} aria-label="Intake sections">
+          <p className={styles.eyebrow}>Intake index</p>
+          <ol>
+            <li><a href="#pilot-claims-title"><span>01</span> Claims</a></li>
+            <li><a href="#pilot-excerpts-title"><span>02</span> Evidence &amp; drawings</a></li>
+            <li><a href="#pilot-confirm-title"><span>03</span> Confirm &amp; queue</a></li>
+          </ol>
+        </nav>
 
-          <section className="pilot-section" aria-labelledby="pilot-excerpts-title">
-            <h3 id="pilot-excerpts-title">2. Source excerpts</h3>
-            <p className="pilot-hint">Give each fictional excerpt a stable ID and locator, then approve it for this revision.</p>
-            {excerpts.map((excerpt, index) => {
-              const prefix = `excerpt-${excerpt.key}`;
-              function update(patch: Partial<Excerpt>) {
-                changed();
-                setExcerpts(excerpts.map((item) => item.key === excerpt.key ? { ...item, approved: false, ...patch } : item));
-              }
-              return (
-                <fieldset className="pilot-record" key={excerpt.key}>
-                  <legend>Excerpt {index + 1}</legend>
-                  <div className="pilot-grid">
-                    <label htmlFor={`${prefix}-id`}>Source ID
-                      <input id={`${prefix}-id`} name={`${prefix}-id`} spellCheck={false} value={excerpt.id} required
-                        onChange={(event) => update({ id: event.target.value })} />
-                    </label>
-                    <label htmlFor={`${prefix}-locator`}>Source locator
-                      <input id={`${prefix}-locator`} name={`${prefix}-locator`} value={excerpt.locator} required
-                        onChange={(event) => update({ locator: event.target.value })} />
-                    </label>
-                  </div>
-                  <label htmlFor={`${prefix}-text`}>Verbatim excerpt
-                    <textarea id={`${prefix}-text`} name={`${prefix}-text`} rows={3} value={excerpt.text} required
-                      onChange={(event) => update({ text: event.target.value })} />
-                  </label>
-                  <label className="pilot-check">
-                    <input type="checkbox" name={`${prefix}-approved`} checked={excerpt.approved} required
-                      onChange={(event) => {
-                        setProblem(null);
-                        const approved = event.target.checked;
-                        setExcerpts(excerpts.map((item) => item.key === excerpt.key ? { ...item, approved } : item));
-                      }} />
-                    Approve this fictional excerpt
-                  </label>
-                  <button type="button" aria-label={`Remove excerpt ${index + 1}`}
-                    onClick={() => { changed(); setExcerpts(excerpts.filter((item) => item.key !== excerpt.key)); }}>Remove excerpt</button>
-                </fieldset>
-              );
-            })}
-            <button type="button" onClick={() => {
-              changed();
-              const key = nextKey();
-              setExcerpts([...excerpts, { key, id: `S${key}`, locator: "", text: "", approved: false }]);
-            }}>Add excerpt</button>
-          </section>
-
-          <section className="pilot-section" aria-labelledby="pilot-glossary-title">
-            <h3 id="pilot-glossary-title">3. Glossary <span className="pilot-hint">(optional)</span></h3>
-            {glossary.map((entry, index) => {
-              const prefix = `glossary-${entry.key}`;
-              function update(patch: Partial<GlossaryEntry>) {
-                changed();
-                setGlossary(glossary.map((item) => item.key === entry.key ? { ...item, ...patch } : item));
-              }
-              return (
-                <fieldset className="pilot-record" key={entry.key}>
-                  <legend>Glossary entry {index + 1}</legend>
-                  <div className="pilot-grid">
-                    <label htmlFor={`${prefix}-term`}>Term
-                      <input id={`${prefix}-term`} name={`${prefix}-term`} value={entry.term} required onChange={(event) => update({ term: event.target.value })} />
-                    </label>
-                    <label htmlFor={`${prefix}-definition`}>Definition
-                      <input id={`${prefix}-definition`} name={`${prefix}-definition`} value={entry.definition} required
-                        onChange={(event) => update({ definition: event.target.value })} />
-                    </label>
-                  </div>
-                  <button type="button" aria-label={`Remove glossary entry ${index + 1}`}
-                    onClick={() => { changed(); setGlossary(glossary.filter((item) => item.key !== entry.key)); }}>Remove term</button>
-                </fieldset>
-              );
-            })}
-            <button type="button" onClick={() => {
-              changed();
-              setGlossary([...glossary, { key: nextKey(), term: "", definition: "" }]);
-            }}>Add term</button>
-          </section>
-          <DrawingIntake drawings={drawings} nextKey={nextKey} onChange={(entries) => {
-            changed();
-            setDrawings(entries);
-          }} />
-
-          <div className="pilot-submit">
-            <label className="pilot-check">
-              <input type="checkbox" name="syntheticAttestation" required checked={attested}
-                onChange={(event) => { setProblem(null); setAttested(event.target.checked); }} />
-              I confirm that all of this material is fictional.
-            </label>
-            {problem && (
-              <div className="pilot-problem" ref={issueBox} tabIndex={-1}>
-                <p><strong>{problem.error}</strong></p>
-                {problem.issues?.length ? (
-                  <ul>{problem.issues.map(({ path, message }, index) => <li key={index}>{problemPath(path)}: {message}</li>)}</ul>
-                ) : null}
+        <form action={endpoint} method="post" aria-labelledby="pilot-intake-title" onSubmit={submit}>
+          <fieldset className={`pilot-intake ${styles.intake}`} disabled={pending}>
+            <legend className={styles.srOnly}>New intake</legend>
+            <header className={styles.intakeHeading}>
+              <div>
+                <p className={styles.eyebrow}>Drafting workspace</p>
+                <h2 id="pilot-intake-title" tabIndex={-1}>New intake</h2>
+                <p className={styles.helper}>Capture the source text, drawings, and approvals. Submission freezes the intake for drafting. Max 2 MiB total.</p>
               </div>
-            )}
-            <button className="pilot-primary" type="submit">{pending ? "Queuing revision…" : "Freeze and queue revision"}</button>
-          </div>
-        </fieldset>
-      </form>
+              <button type="button" onClick={loadExample}>Load fictional example <span aria-hidden="true">↗</span></button>
+            </header>
+
+            <section className="pilot-section" aria-labelledby="pilot-claims-title">
+              <div className={styles.stepHeading}>
+                <span aria-hidden="true">01</span>
+                <div>
+                  <h3 id="pilot-claims-title" tabIndex={-1}>Claims</h3>
+                  <p className="pilot-hint">Enter claims in order and confirm each exact text span separately.</p>
+                </div>
+              </div>
+              <label className="pilot-title" htmlFor="pilot-title">Working title
+                <input id="pilot-title" name="title" placeholder="e.g. Imaginary tabletop moon sorter" value={title}
+                  required onChange={(event) => { changed(); setTitle(event.target.value); }} />
+              </label>
+              {claims.length === 0 && <p className={styles.emptyField}>No claims yet. Add a claim or load the fictional example to begin.</p>}
+              {claims.map((claim, index) => (
+                <ClaimEditor key={claim.key} claim={claim} index={index} nextKey={nextKey}
+                  onEdit={(updated) => { changed(); setClaims(claims.map((item) => item.key === claim.key ? updated : item)); }}
+                  onConfirm={(updated) => { setProblem(null); setClaims(claims.map((item) => item.key === claim.key ? updated : item)); }}
+                  onRemove={() => { changed(); setClaims(claims.filter((item) => item.key !== claim.key)); }} />
+              ))}
+              <button type="button" onClick={() => {
+                changed();
+                const key = nextKey();
+                setClaims([...claims, { key, id: `C${key}`, number: String(claims.length + 1), text: "", parentIds: "", elements: [] }]);
+              }}>Add claim</button>
+            </section>
+
+            <section className="pilot-section" aria-labelledby="pilot-excerpts-title">
+              <div className={styles.stepHeading}>
+                <span aria-hidden="true">02</span>
+                <div>
+                  <h3 id="pilot-excerpts-title" tabIndex={-1}>Evidence &amp; drawings</h3>
+                  <p className="pilot-hint">Give each fictional excerpt a stable ID and locator, then approve it for this revision.</p>
+                </div>
+              </div>
+              <h4>Source excerpts</h4>
+              {excerpts.length === 0 && <p className={styles.emptyField}>No excerpts yet. Add a source you can find and verify.</p>}
+              {excerpts.map((excerpt, index) => {
+                const prefix = `excerpt-${excerpt.key}`;
+                function update(patch: Partial<Excerpt>) {
+                  changed();
+                  setExcerpts(excerpts.map((item) => item.key === excerpt.key ? { ...item, approved: false, ...patch } : item));
+                }
+                return (
+                  <fieldset className="pilot-record" key={excerpt.key}>
+                    <legend>Excerpt {index + 1}</legend>
+                    <div className="pilot-grid">
+                      <label htmlFor={`${prefix}-id`}>Source ID
+                        <input id={`${prefix}-id`} name={`${prefix}-id`} spellCheck={false} value={excerpt.id} required
+                          onChange={(event) => update({ id: event.target.value })} />
+                      </label>
+                      <label htmlFor={`${prefix}-locator`}>Source locator
+                        <input id={`${prefix}-locator`} name={`${prefix}-locator`} value={excerpt.locator} required
+                          onChange={(event) => update({ locator: event.target.value })} />
+                      </label>
+                    </div>
+                    <label htmlFor={`${prefix}-text`}>Verbatim excerpt
+                      <textarea id={`${prefix}-text`} name={`${prefix}-text`} rows={3} value={excerpt.text} required
+                        onChange={(event) => update({ text: event.target.value })} />
+                    </label>
+                    <label className="pilot-check">
+                      <input type="checkbox" name={`${prefix}-approved`} checked={excerpt.approved} required
+                        onChange={(event) => {
+                          setProblem(null);
+                          const approved = event.target.checked;
+                          setExcerpts(excerpts.map((item) => item.key === excerpt.key ? { ...item, approved } : item));
+                        }} />
+                      Approve this fictional excerpt
+                    </label>
+                    <button type="button" aria-label={`Remove excerpt ${index + 1}`}
+                      onClick={() => { changed(); setExcerpts(excerpts.filter((item) => item.key !== excerpt.key)); }}>Remove excerpt</button>
+                  </fieldset>
+                );
+              })}
+              <button type="button" onClick={() => {
+                changed();
+                const key = nextKey();
+                setExcerpts([...excerpts, { key, id: `S${key}`, locator: "", text: "", approved: false }]);
+              }}>Add excerpt</button>
+
+              <DrawingIntake drawings={drawings} nextKey={nextKey} onChange={(entries) => {
+                changed();
+                setDrawings(entries);
+              }} />
+              <section className="pilot-section" aria-labelledby="pilot-glossary-title">
+                <h4 id="pilot-glossary-title">Glossary <span className="pilot-hint">(optional)</span></h4>
+                {glossary.map((entry, index) => {
+                  const prefix = `glossary-${entry.key}`;
+                  function update(patch: Partial<GlossaryEntry>) {
+                    changed();
+                    setGlossary(glossary.map((item) => item.key === entry.key ? { ...item, ...patch } : item));
+                  }
+                  return (
+                    <fieldset className="pilot-record" key={entry.key}>
+                      <legend>Glossary entry {index + 1}</legend>
+                      <div className="pilot-grid">
+                        <label htmlFor={`${prefix}-term`}>Term
+                          <input id={`${prefix}-term`} name={`${prefix}-term`} value={entry.term} required onChange={(event) => update({ term: event.target.value })} />
+                        </label>
+                        <label htmlFor={`${prefix}-definition`}>Definition
+                          <input id={`${prefix}-definition`} name={`${prefix}-definition`} value={entry.definition} required
+                            onChange={(event) => update({ definition: event.target.value })} />
+                        </label>
+                      </div>
+                      <button type="button" aria-label={`Remove term ${index + 1}`}
+                        onClick={() => { changed(); setGlossary(glossary.filter((item) => item.key !== entry.key)); }}>Remove term</button>
+                    </fieldset>
+                  );
+                })}
+                <button type="button" onClick={() => {
+                  changed();
+                  setGlossary([...glossary, { key: nextKey(), term: "", definition: "" }]);
+                }}>Add term</button>
+              </section>
+            </section>
+            <section className="pilot-submit" aria-labelledby="pilot-confirm-title">
+              <div className={styles.stepHeading}>
+                <span aria-hidden="true">03</span>
+                <div>
+                  <h3 id="pilot-confirm-title" tabIndex={-1}>Confirm &amp; queue</h3>
+                  <p className="pilot-hint">
+                    {claims.length} {claims.length === 1 ? "claim" : "claims"} · {excerpts.length} {excerpts.length === 1 ? "excerpt" : "excerpts"}
+                    {" · "}{drawings.length} {drawings.length === 1 ? "drawing" : "drawings"}
+                  </p>
+                </div>
+              </div>
+              <label className="pilot-check">
+                <input type="checkbox" name="syntheticAttestation" required checked={attested}
+                  onChange={(event) => { setProblem(null); setAttested(event.target.checked); }} />
+                I confirm that all of this material is fictional.
+              </label>
+              {problem && (
+                <div className="pilot-problem" ref={issueBox} tabIndex={-1}>
+                  <p><strong>{problem.error}</strong></p>
+                  {problem.issues?.length ? (
+                    <ul>{problem.issues.map(({ path, message }, index) => <li key={index}>{problemPath(path)}: {message}</li>)}</ul>
+                  ) : null}
+                </div>
+              )}
+              <button className={styles.strongAction} type="submit">
+                {pending ? "Queuing revision…" : "Freeze and queue revision"} <span aria-hidden="true">↗</span>
+              </button>
+            </section>
+          </fieldset>
+        </form>
+      </div>
     </div>
   );
 }

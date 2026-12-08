@@ -1,53 +1,49 @@
-import { withAuth } from "@workos-inc/authkit-nextjs";
 import type { Metadata } from "next";
-import { authorizationFailure } from "../../src/access";
 import { readLookupPolicy } from "../../src/public-reference-approval";
-import { getWorkosConfig } from "../../src/workos-config";
+import { StudioGate, StudioIcon, StudioShell } from "../studio-shell";
+import { readStudioSession } from "../studio-session";
 import { ReferenceLookup } from "./reference-lookup";
+import styles from "./reference-lookup.module.css";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Public references | Patent drafting pilot" };
+export const metadata: Metadata = { title: "Public references · Patent Studio" };
 
 export default async function PublicReferences() {
-  const config = getWorkosConfig();
-  let canSignIn = false;
-  let isOwner = false;
-  if (config) {
-    try {
-      const { user, impersonator } = await withAuth();
-      const failure = authorizationFailure(config, user ? {
-        email: user.email,
-        emailVerified: user.emailVerified && !impersonator,
-      } : null, config.projectId);
-      canSignIn = failure === 401;
-      isOwner = failure === null;
-    } catch {
-      // This page cannot depend on provider availability or disclose identity details.
-    }
-  }
+  const session = await readStudioSession();
+  if (session.state !== "owner") return <StudioGate state={session.state} reference />;
+  const enabled = Boolean(readLookupPolicy(session.config.origin));
 
   return (
-    <main className="pilot">
-      <header>
-        <h1>Public references</h1>
-        <a href="/">Back to drafting pilot</a>
-      </header>
-      <div className="pilot-workspace">
-        {isOwner && config ? (
-          <>
-            <div className="pilot-banner">
-              <p className="pilot-kicker">Public material only · Not a prior-art search</p>
-              <p>Do not enter claims, inventor notes, drawings, drafts, or unpublished or sensitive details.</p>
-              <p>Queries and results aren’t saved by the pilot and never feed drafting, evidence, or inventor answers. Clearing this view does not control Parallel’s retention.</p>
-            </div>
-            {readLookupPolicy(config.origin) ? <ReferenceLookup /> : (
-              <p className="pilot-progress">Lookup is disabled pending separate provider approval. Drafting is unaffected.</p>
+    <StudioShell active="references">
+      <article className={styles.page}>
+        <header className={styles.pageHeader}>
+          <p className={styles.overline}><StudioIcon name="references" /> Reference desk / 02</p>
+          <h1>Public references</h1>
+          <p>Find already-public technical material at its original source. This desk is separate from drafting and is not a prior-art search.</p>
+        </header>
+        <div className={styles.desk}>
+          <div className={styles.deskMain}>
+            {enabled ? <ReferenceLookup /> : (
+              <section className={styles.disabled} aria-labelledby="lookup-disabled">
+                <div className={styles.disabledIcon}><StudioIcon name="lock" /></div>
+                <p className={styles.overline}>Provider not approved</p>
+                <h2 id="lookup-disabled">Lookup is disabled.</h2>
+                <p>Public search requires separate provider approval. The drafting workspace is unaffected.</p>
+                <a href="/workspace">Back to drafting <StudioIcon name="arrow" /></a>
+              </section>
             )}
-          </>
-        ) : (
-          <p>{canSignIn ? <a href="/sign-in">Sign in with WorkOS</a> : "Public references are unavailable or restricted to the verified owner."}</p>
-        )}
-      </div>
-    </main>
+          </div>
+          <aside className={styles.policy} aria-labelledby="reference-policy">
+            <p className={styles.overline}><StudioIcon name="lock" /> Separation rules</p>
+            <h2 id="reference-policy">Public material only.</h2>
+            <ul>
+              <li>Do not enter claims, inventor notes, drawings, drafts, or unpublished or sensitive details.</li>
+              <li>The pilot doesn’t save queries or results. They never feed drafting, evidence, or inventor answers.</li>
+              <li>Clearing this view does not control Parallel’s retention.</li>
+            </ul>
+          </aside>
+        </div>
+      </article>
+    </StudioShell>
   );
 }

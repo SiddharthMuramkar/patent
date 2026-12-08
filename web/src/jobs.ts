@@ -3,7 +3,9 @@ import { readEvidenceCommand } from "./evidence-followup";
 import type { JobStore } from "./database";
 import { readIntake } from "./intake";
 
-export const jobIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { jobIdPattern } from "./studio-paths";
+
+export { jobIdPattern } from "./studio-paths";
 
 const accessErrors = {
   401: "Sign in to continue.",

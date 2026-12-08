@@ -91,14 +91,14 @@ export function ReferenceLookup() {
 
   return (
     <div ref={container}>
-      <search className="pilot-intake">
+      <search className={`pilot-intake ${styles.lookup}`}>
         <form method="post" action={lookupPath} onSubmit={preview} aria-labelledby="lookup-entry">
           <h2 id="lookup-entry">Enter a public query</h2>
           <label htmlFor="public-query">Public query</label>
           <p id="public-query-hint" className="pilot-hint">Example: NIST thermocouple reference tables</p>
           <input ref={field} id="public-query" name="query" type="search" dir="auto" required maxLength={queryLengthLimit}
             autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} aria-describedby="public-query-hint"
-            aria-invalid={problem === "Enter one non-empty query without control characters." || undefined}
+            aria-invalid={problem === "Enter one non-empty query without control characters."}
             disabled={!ready || pending} value={query} onChange={(event) => {
               setQuery(event.target.value);
               setProblem("");

@@ -45,7 +45,7 @@ export function DrawingIntake({ drawings, onChange, nextKey }: {
 }) {
   return (
     <section className="pilot-section" aria-labelledby="pilot-drawings-title">
-      <h3 id="pilot-drawings-title">4. Supplied drawings (optional)</h3>
+      <h4 id="pilot-drawings-title">Supplied drawings <span className="pilot-hint">(optional)</span></h4>
       <p id="pilot-drawings-help" className="pilot-hint">
         Add static PNG or JPEGs in the order they should appear. Max 24; each up to 4096 pixels per side and 8,388,608 pixels total.
         The drawings and text share the 2 MiB intake limit. Only the captions and descriptions may be used for drafting.
