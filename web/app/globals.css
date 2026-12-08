@@ -144,3 +144,7 @@ button:disabled { cursor: wait; opacity: .75; }
 .pilot-error:empty { display: none; }
 .pilot-problem { background: #fff3f3; border: 1px solid #e0abab; border-radius: .45rem; padding: .65rem .85rem; }
 .pilot-problem ul { margin-block: .4rem 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
+
+.pilot-review { overflow-wrap: anywhere; }
+.pilot-review h3 { margin-block-start: 1.5rem; }
+.pilot-review h4 { margin-block: 1rem .25rem; }

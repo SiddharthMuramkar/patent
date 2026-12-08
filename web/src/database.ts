@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import type { Intake } from "./intake";
+import type { DraftReview } from "./draft-review";
 
 export type Job = {
   jobId: string;
   revisionId: string;
-  status: "queued" | "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "succeeded" | "blocked" | "failed";
   stage: string;
   errorCode: string | null;
 };
@@ -13,14 +14,14 @@ export type Job = {
 export type JobStore = {
   submit(projectId: string, intake: Intake): Promise<Job>;
   status(projectId: string, jobId: string): Promise<Job | null>;
+  review(projectId: string, jobId: string): Promise<DraftReview | null>;
 };
 
-// This slice only runs the local scripted workflow. Bump the relevant version
-// when a later migration replaces the intake contract or drafting behavior.
+// Revisions freeze the drafting and template versions used by the worker.
 export const revisionVersions = {
   intake: "synthetic-intake-v1",
   profile: "pilot-profile-v1",
-  prompt: "scripted-v1",
+  prompt: "grounded-draft-v1",
   renderer: "not-available-v1",
 };
 
@@ -71,6 +72,16 @@ export function makePostgresJobStore(pool: Pool): JobStore {
       const result = await pool.query<Job>(
         `SELECT ${jobColumns}
            FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
+          WHERE r.project_id = $1 AND j.id = $2`,
+        [projectId, jobId],
+      );
+      return result.rows[0] ?? null;
+    },
+    async review(projectId, jobId) {
+      const result = await pool.query<DraftReview>(
+        `SELECT ${jobColumns}, d.report
+           FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
+           LEFT JOIN patent.drafts d ON d.job_id = j.id
           WHERE r.project_id = $1 AND j.id = $2`,
         [projectId, jobId],
       );

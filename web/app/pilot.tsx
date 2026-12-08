@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import example from "../fixtures/synthetic-intake.json";
+import { RevisionReview } from "./revision-review";
+import type { DraftReview } from "../src/draft-review";
 import type { Job } from "../src/database";
 import type { Intake, IntakeIssue } from "../src/intake";
 
@@ -19,8 +21,9 @@ type Problem = { error: string; issues?: IntakeIssue[] };
 const statusText = {
   queued: "Queued — waiting for the background worker.",
   running: "Running — the background worker is checking this revision.",
-  succeeded: "Complete — the scripted check passed.",
-  failed: "Failed — the scripted check did not finish.",
+  succeeded: "Complete — the draft is ready for review.",
+  blocked: "Blocked — see the revision findings.",
+  failed: "Failed — the worker did not finish this revision.",
 } satisfies Record<Job["status"], string>;
 
 function isPending(job: Job) {
@@ -148,11 +151,14 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
   const [jobId, setJobId] = useState(initialJobId);
   const [job, setJob] = useState<Job | null>(null);
   const [statusError, setStatusError] = useState("");
+  const [review, setReview] = useState<DraftReview | null>(null);
+  const [reviewError, setReviewError] = useState<string>();
   const issueBox = useRef<HTMLDivElement>(null);
   const revisionHeading = useRef<HTMLHeadingElement>(null);
   const endpoint = `/api/projects/${encodeURIComponent(projectId)}/jobs`;
   const trackedJob = job?.jobId === jobId ? job : null;
   const terminal = Boolean(trackedJob && !isPending(trackedJob));
+  const trackedReview = review && review.jobId === jobId ? review : null;
 
   useEffect(() => {
     if (problem) issueBox.current?.focus();
@@ -194,6 +200,26 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
       controller.abort();
       clearTimeout(timeout);
     };
+  }, [endpoint, jobId, terminal]);
+
+  useEffect(() => {
+    if (!jobId || !terminal) return;
+    const controller = new AbortController();
+    const reviewUrl = `${endpoint}/${encodeURIComponent(jobId)}/review`;
+    async function readReview() {
+      try {
+        const response = await fetch(reviewUrl, {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("review_unavailable");
+        const result: DraftReview = await response.json();
+        if (!controller.signal.aborted) setReview(result);
+      } catch {
+        if (!controller.signal.aborted) setReviewError(jobId);
+      }
+    }
+    void readReview();
+    return () => controller.abort();
   }, [endpoint, jobId, terminal]);
 
   function changed() {
@@ -257,6 +283,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
       url.searchParams.set("job", current.jobId);
       window.history.replaceState(null, "", url);
       setStatusError("");
+      setReviewError(undefined);
       setJob(current);
       setJobId(current.jobId);
       revisionHeading.current?.focus();
@@ -281,14 +308,22 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
         {trackedJob && (
           <div className="pilot-job-meta">
             <span>Revision <code>{trackedJob.revisionId}</code></span>
+            <span>Stage <code>{trackedJob.stage}</code></span>
             <a href={`?job=${encodeURIComponent(trackedJob.jobId)}`}>Open tracking link</a>
           </div>
         )}
       </section>
+      {terminal && trackedReview?.report && <RevisionReview report={trackedReview.report} />}
+      {terminal && !trackedReview && (
+        <p role="status">
+          {reviewError === jobId ? "Could not load the review. Reload the tracking link to try again." : "Loading draft review…"}
+        </p>
+      )}
+      {terminal && trackedReview && !trackedReview.report && <p>No draft review is available for this revision.</p>}
       <form action={endpoint} method="post" aria-labelledby="pilot-intake-title" onSubmit={submit}>
         <fieldset className="pilot-intake" disabled={pending}>
           <legend id="pilot-intake-title">New intake</legend>
-          <p>Capture the supplied text and approvals. Submission freezes a revision for a scripted check. Max 2 MiB; no external inference.</p>
+          <p>Capture the supplied text and approvals. Submission freezes a revision for scripted drafting. Max 2 MiB; no external inference.</p>
           <button type="button" onClick={loadExample}>Load fictional example</button>
           <label className="pilot-title" htmlFor="pilot-title">Working title
             <input id="pilot-title" name="title" value={title} required onChange={(event) => { changed(); setTitle(event.target.value); }} />

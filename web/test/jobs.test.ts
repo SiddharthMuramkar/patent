@@ -8,6 +8,7 @@ import { Pool } from "pg";
 import { test } from "node:test";
 import { makePostgresJobStore, type Job } from "../src/database";
 import { makeJobOperations } from "../src/jobs";
+import type { DraftReview, DraftReport } from "../src/draft-review";
 import fixture from "../fixtures/synthetic-intake.json";
 
 const projectId = "pilot";
@@ -35,6 +36,7 @@ test("direct job requests require a verified owner with access to that project",
     assert.equal(submit.status, expected);
     assert.equal(submit.headers.get("cache-control"), "private, no-store");
     assert.equal((await operations.status(project, "aabb0099-aabb-4999-9999-999999999999")).status, expected);
+    assert.equal((await operations.review(project, "aabb0099-aabb-4999-9999-999999999999")).status, expected);
   }
 });
 
@@ -92,7 +94,7 @@ test("cross-origin POSTs are rejected before reading any intake", async () => {
   assert.equal((await operations.submit(request, projectId)).status, 403);
 });
 
-test("the owner submits one frozen job, tracks it through the worker, and gets a new revision for changed intake", { timeout: 20_000 }, async (t) => {
+test("the owner submits one frozen job, tracks it through the worker, and gets a new revision for changed intake", { timeout: 30_000 }, async (t) => {
   const url = new URL(process.env.PATENT_TEST_ADMIN_DATABASE_URL ?? "");
   assert.ok(["localhost", "127.0.0.1"].includes(url.hostname), "Use a disposable localhost Postgres cluster.");
   const name = `patent_test_${randomUUID().replaceAll("-", "")}`;
@@ -119,6 +121,7 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
     }
   });
   await schema.query(migrate);
+  await schema.query(await readFile(new URL("../../db/migrations/002_grounded_drafts.sql", import.meta.url), "utf8"));
   const operations = makeJobOperations(config, async () => owner, () => makePostgresJobStore(web));
 
   // The Vercel/Next API sees these operations; only the identity adapter is substituted.
@@ -130,28 +133,58 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   assert.equal(first.status, "queued");
   assert.equal((await operations.status(projectId, randomUUID())).status, 404);
 
-  const startScript = (fail: boolean) => {
+  const startScript = (scenario: string) => {
     const child = spawn("uv", ["run", "--locked", "--directory", "../worker", "python", "-c", `
 import os, time
 from psycopg import connect
 from psycopg.rows import dict_row
+from patent_worker.draft import ScriptedAdapter
 from patent_worker.worker import run_once
 
-def scripted(intake, versions):
-    assert intake["claims"][0]["text"] == "1. A toy with a striped ramp."
-    assert versions["intake"] == "synthetic-intake-v1"
-    time.sleep(0.9)
-    if os.environ["PATENT_TEST_SCRIPT_FAIL"] == "1":
-        raise RuntimeError(intake["title"])
+scenario = os.environ["PATENT_TEST_SCRIPT"]
+
+class Script(ScriptedAdapter):
+    def outline(self, context, *, retry):
+        assert context.claims[0]["text"] == "1. A toy with a striped ramp."
+        if scenario == "delayed-pass":
+            time.sleep(0.9)
+        if scenario == "exception":
+            raise RuntimeError("private-content-canary")
+        result = super().outline(context, retry=retry)
+        if scenario == "bad-outline":
+            print(f"send:outline:{int(retry)}")
+            result["topics"][0]["source_ids"] = ["UNAPPROVED"]
+        if scenario == "valid-reference":
+            result["topics"][1]["source_ids"].append("S1")
+        return result
+
+    def slot(self, context, *, retry):
+        print(f"send:{context.slot_id}:{int(retry)}")
+        result = super().slot(context, retry=retry)
+        if context.slot_id != "details-02":
+            return result
+        if scenario == "wrong-slot":
+            result["slot_id"] = "claims"
+        if scenario == "malformed":
+            result["claims"] = ["private-content-canary"]
+        if scenario == "bad-source" or (scenario == "retry" and not retry):
+            result["paragraphs"][0]["source_ids"] = ["C2"]
+        if scenario == "raw-reference":
+            result["paragraphs"][0]["text"] = "As described in paragraph(1), the felt lines the tray."
+        if scenario == "invalid-reference":
+            result["paragraphs"][0]["paragraph_refs"] = ["details-01-p99"]
+        if scenario == "valid-reference":
+            result["paragraphs"][0]["paragraph_refs"] = ["details-01-p01"]
+        return result
 
 with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
-    if not run_once(conn, scripted):
+    if not run_once(conn, Script()):
         raise SystemExit(1)
 `], {
       env: {
         ...process.env,
         PATENT_TEST_WORKER_DATABASE_URL: dsn("patent_worker"),
-        PATENT_TEST_SCRIPT_FAIL: fail ? "1" : "0",
+        PATENT_TEST_SCRIPT: scenario,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -161,7 +194,7 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
     return { child, exit: once(child, "close"), logs };
   };
 
-  const firstRun = startScript(false);
+  const firstRun = startScript("delayed-pass");
   let running: Job | undefined;
   for (let i = 0; i < 40 && firstRun.child.exitCode === null; i++) {
     const current = await operations.status(projectId, first.jobId);
@@ -171,8 +204,28 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
     await delay(100);
   }
   assert.equal((await firstRun.exit)[0], 0, Buffer.concat(firstRun.logs).toString());
-  assert.equal(running?.stage, "scripted");
+  assert.equal(running?.stage, "outline");
   assert.equal((await (await operations.status(projectId, first.jobId)).json()).status, "succeeded");
+  const review = await operations.review(projectId, first.jobId);
+  assert.equal(review.status, 200);
+  assert.equal(review.headers.get("cache-control"), "private, no-store");
+  const draft = (await review.json() as DraftReview).report;
+  assert.ok(draft);
+  assert.equal(draft.outcome, "structural_pass");
+  assert.deepEqual(draft.sections.map((section: { kind: string }) => section.kind),
+    ["background", "details", "details", "summary", "abstract"]);
+  assert.deepEqual(draft.claims.map((claim: { text: string }) => claim.text), [
+    "1. A toy with a striped ramp.", "2. The toy of claim 1 with a felt stop.",
+  ]);
+  assert.deepEqual(draft.claims[1].parentIds, ["C1"]);
+  assert.deepEqual(draft.trace.map((item: { elementId: string; paragraphs: { paragraphId: string; sourceIds: string[] }[] }) =>
+    [item.elementId, ...item.paragraphs.map(({ paragraphId, sourceIds }) => [paragraphId, ...sourceIds])]), [
+    ["C1.E1", ["details-01-p01", "S1"]], ["C2.E1", ["details-02-p01", "S2"]],
+  ]);
+  assert.deepEqual(draft.sources.map((source: { locator: string }) => source.locator),
+    ["Imaginary notebook, page 1", "Imaginary notebook, page 2"]);
+  assert.equal((await operations.review("wrong-project", first.jobId)).status, 404);
+  assert.equal((await operations.review(projectId, randomUUID())).status, 404);
 
   const changed = { ...fixture, title: "Imaginary moon tray, version two" };
   const changedResponse = await operations.submit(newRequest(changed), projectId);
@@ -180,11 +233,100 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
   const second = await changedResponse.json() as Job;
   assert.notEqual(second.jobId, first.jobId);
   assert.notEqual(second.revisionId, first.revisionId);
-  const secondRun = startScript(true);
+  const secondRun = startScript("exception");
   assert.equal((await secondRun.exit)[0], 0, Buffer.concat(secondRun.logs).toString());
   const failed = await (await operations.status(projectId, second.jobId)).json();
   assert.equal(failed.status, "failed");
   assert.equal(failed.errorCode, "scripted_adapter_failed");
-  assert.doesNotMatch(Buffer.concat(secondRun.logs).toString(), /moon tray|striped ramp|owner@example/i);
+  assert.doesNotMatch(Buffer.concat(secondRun.logs).toString(), /moon tray|striped ramp|owner@example|private-content-canary/i);
   assert.equal((await (await operations.status(projectId, first.jobId)).json()).status, "succeeded");
+  async function reviewScenario(scenario: string, input = fixture) {
+    const submitted = await operations.submit(newRequest({ ...input, title: `Synthetic case: ${scenario}` }), projectId);
+    assert.equal(submitted.status, 200);
+    const queued = await submitted.json() as Job;
+    const started = startScript(scenario);
+    assert.equal((await started.exit)[0], 0, Buffer.concat(started.logs).toString());
+    const reviewed = await operations.review(projectId, queued.jobId);
+    assert.equal(reviewed.status, 200);
+    const latest = await reviewed.json() as DraftReview;
+    assert.equal(latest.revisionId, queued.revisionId);
+    assert.ok(latest.report);
+    return { job: latest, report: latest.report, logs: Buffer.concat(started.logs).toString() };
+  }
+
+  await t.test("rejects malformed and foreign links, never changes claims, and retries only the failed slot", async () => {
+    for (const [scenario, code] of [
+      ["wrong-slot", "wrong_slot"],
+      ["malformed", "malformed_block"],
+      ["bad-source", "unknown_source"],
+      ["raw-reference", "raw_reference"],
+      ["invalid-reference", "invalid_paragraph_reference"],
+    ] as const) {
+      const { job, report, logs } = await reviewScenario(scenario);
+      assert.equal(job.status, "blocked", scenario);
+      assert.equal(job.stage, "details-02");
+      assert.equal(report.outcome, "blocked");
+      assert.ok(report.findings.some((finding) => finding.code === code && finding.slotId === "details-02"));
+      assert.deepEqual(report.claims, fixture.claims);
+      assert.equal(report.sections.find((section) => section.slotId === "details-01")?.paragraphs[0]?.id, "details-01-p01");
+      assert.equal(report.sections.find((section) => section.slotId === "details-02")?.state, "failed");
+      assert.doesNotMatch(JSON.stringify(report), /private-content-canary/);
+      assert.doesNotMatch(logs, /private-content-canary|striped ramp|Imaginary notebook/);
+      assert.deepEqual(logs.match(/^send:.+$/gm), [
+        "send:background:0", "send:details-01:0", "send:details-02:0", "send:details-02:1",
+      ]);
+    }
+  });
+
+  await t.test("rejects an outline using unapproved sources before generating any paragraph", async () => {
+    const { job, report, logs } = await reviewScenario("bad-outline");
+    assert.equal(job.status, "blocked");
+    assert.equal(job.stage, "outline");
+    assert.ok(report.findings.some((finding) => finding.code === "unknown_source" && finding.slotId === "outline"));
+    assert.deepEqual(logs.match(/^send:.+$/gm), ["send:outline:0", "send:outline:1"]);
+  });
+
+  await t.test("accepts a corrected retry and stable typed references", async () => {
+    const { job, logs } = await reviewScenario("retry");
+    assert.equal(job.status, "succeeded");
+    assert.deepEqual(logs.match(/^send:.+$/gm), [
+      "send:background:0", "send:details-01:0", "send:details-02:0", "send:details-02:1",
+      "send:summary:0", "send:abstract:0",
+    ]);
+    const { report } = await reviewScenario("valid-reference");
+    assert.equal(report.outcome, "structural_pass");
+    const paragraph = report.sections.find(({ slotId }) => slotId === "details-02")?.paragraphs[0];
+    assert.equal(paragraph?.id, "details-02-p01");
+    assert.deepEqual(paragraph?.paragraphRefs, ["details-01-p01"]);
+  });
+
+  await t.test("blocks on a required inventor question while showing trace for accepted work", async () => {
+    const input = { ...fixture, excerpts: fixture.excerpts.slice(0, 1).map((source) => ({
+      ...source, text: "A ramp leans into the tray so playing pieces roll down into it.",
+    })) };
+    const { report, logs } = await reviewScenario("missing-gap", input);
+    assert.equal(report.outcome, "blocked");
+    assert.deepEqual(report.questions.map(({ id, slotId, elementId }) => ({ id, slotId, elementId })), [
+      { id: "details-02-q01", slotId: "details-02", elementId: "C2.E1" },
+    ]);
+    assert.ok(report.findings.some((finding) => finding.code === "required_gap" && finding.elementId === "C2.E1"));
+    assert.equal(report.trace[0]?.paragraphs[0]?.paragraphId, "details-01-p01");
+    assert.deepEqual(report.trace[1]?.paragraphs, []);
+    assert.doesNotMatch(logs, /send:(summary|abstract)/);
+  });
+
+  await t.test("a link to claim text does not qualify; a weak but approved link is not a substantive finding", async () => {
+    async function linked(scenario: string, text: string): Promise<DraftReport> {
+      const input = { ...fixture, excerpts: [fixture.excerpts[0], { ...fixture.excerpts[1], text }] };
+      return (await reviewScenario(scenario, input)).report;
+    }
+    const claimOnly = await linked("claim-text-only", "a felt stop");
+    assert.equal(claimOnly.outcome, "blocked");
+    assert.equal(claimOnly.trace[1]?.paragraphs[0]?.hasTechnicalSource, false);
+    assert.ok(claimOnly.findings.some((finding) =>
+      finding.code === "element_without_technical_evidence" && finding.elementId === "C2.E1"));
+    const weak = await linked("weak-support", "The toy includes a felt stop.");
+    assert.equal(weak.outcome, "structural_pass");
+    assert.equal(weak.trace[1]?.paragraphs[0]?.hasTechnicalSource, true);
+  });
 });

@@ -1,6 +1,6 @@
 # Patent drafting pilot
 
-Private, invite-only workflow for **fictional examples only**. This first slice validates and freezes intake, then queues and tracks a scripted job. “Succeeded” means the scripted check completed; there is no model call, draft, or DOCX in this slice.
+Private, invite-only workflow for **fictional examples only**. The app freezes and queues intake, drafts with a local script, and shows revision-specific findings, questions and evidence links. A structural pass is not a judgment of technical support or legal sufficiency. No external inference or DOCX in this slice.
 
 ## Run locally
 

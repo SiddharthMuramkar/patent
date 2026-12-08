@@ -1,0 +1,96 @@
+"""Revision review: check trace structure, never judge legal or technical sufficiency."""
+
+import re
+
+from .draft import JsonObject, slot_plan
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def _copied_claims(claims: list[JsonObject]) -> set[str]:
+    return {
+        text for claim in claims for text in [
+            _words(claim["text"]),
+            _words(re.sub(r"^\s*(?:claim\s+)?\d+\s*[.):]?\s*", "", claim["text"], flags=re.I)),
+            *(_words(element["text"]) for element in claim["elements"]),
+        ] if text
+    }
+
+
+def review_report(intake: JsonObject, outline: list[JsonObject] | None,
+                  blocks: dict[str, JsonObject], failure: JsonObject | None = None) -> JsonObject:
+    claims = intake["claims"]
+    copied = _copied_claims(claims)
+    sources = [{
+        "id": source["id"], "locator": source["locator"], "text": source["text"],
+        "claimTextOnly": _words(source["text"]) in copied,
+    } for source in intake["excerpts"] if source["approved"]]
+    technical_sources = {source["id"] for source in sources if not source["claimTextOnly"]}
+    findings: list[JsonObject] = []
+
+    def finding(code: str, *, severity: str = "block", **location: str) -> None:
+        findings.append({"code": code, "severity": severity, **location})
+
+    if failure:
+        findings.append(failure)
+    failed_slot = failure.get("slotId") if failure else None
+    if outline is None and failed_slot != "outline":
+        finding("missing_outline", slotId="outline")
+
+    sections = []
+    questions: list[JsonObject] = []
+    detail_paragraphs: list[JsonObject] = []
+    for slot in slot_plan(outline):
+        slot_id = slot["slotId"]
+        block = blocks.get(slot_id)
+        if block is None:
+            if failed_slot != slot_id:
+                finding("missing_slot", slotId=slot_id)
+            sections.append({**slot, "state": "failed" if failed_slot == slot_id else "pending",
+                             "paragraphs": [], "questions": []})
+            continue
+        sections.append({**slot, **block, "state": "questions" if block["questions"] else "accepted"})
+        for question in block["questions"]:
+            questions.append(question)
+            finding("required_gap", slotId=slot_id, elementId=question["elementId"], questionId=question["id"])
+        if slot["kind"] == "details":
+            detail_paragraphs.extend({**p, "slotId": slot_id} for p in block["paragraphs"])
+
+    trace = []
+    for claim in claims:
+        for element in claim["elements"]:
+            if not element["confirmed"]:
+                continue
+            element_id = element["id"]
+            linked = [{
+                "paragraphId": paragraph["id"],
+                "sourceIds": paragraph["sourceIds"],
+                "hasTechnicalSource": bool(technical_sources.intersection(paragraph["sourceIds"])),
+            } for paragraph in detail_paragraphs if element_id in paragraph["elementIds"]]
+            trace.append({"claimId": claim["id"], "elementId": element_id, "paragraphs": linked})
+            if not any(paragraph["hasTechnicalSource"] for paragraph in linked):
+                finding("element_without_technical_evidence", elementId=element_id)
+
+    seen: set[str] = set()
+    for paragraph in detail_paragraphs:
+        text = paragraph["text"]
+        location = {"slotId": paragraph["slotId"], "paragraphId": paragraph["id"]}
+        if text in seen:
+            finding("duplicate_paragraph", severity="warning", **location)
+        seen.add(text)
+        if re.search(r"\bclaims?\s+(?:no\.\s*)?\d", text, re.I):
+            finding("numbered_claim_reference", severity="warning", **location)
+        if re.search(r"\b(?:must always|only possible|best[- ]in[- ]class|revolutionary|world[- ]first)\b", text, re.I):
+            finding("potentially_limiting_language", severity="warning", **location)
+        for entry in intake.get("glossary", []):
+            term = entry["term"]
+            if any(match.group() != term for match in re.finditer(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.I)
+                   if match.start() > 0 and not text[:match.start()].rstrip().endswith((".", "?", "!"))):
+                finding("glossary_spelling", severity="warning", **location)
+                break
+
+    outcome = "blocked" if any(item["severity"] == "block" for item in findings) else "structural_pass"
+    return {"outcome": outcome, "title": intake["title"], "claims": claims, "sources": sources, "sections": sections,
+            "trace": trace, "findings": findings, "questions": questions}

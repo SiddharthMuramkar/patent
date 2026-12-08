@@ -49,6 +49,18 @@ export function makeJobOperations(
         return reply({ error: accessErrors[503] }, 503);
       }
     },
+    async review(projectId: string, jobId: string): Promise<Response> {
+      const denied = await check(projectId);
+      if (denied) return denied;
+      if (!jobIdPattern.test(jobId)) return reply({ error: accessErrors[404] }, 404);
+      try {
+        const draft = await getStore().review(projectId, jobId);
+        return draft ? reply(draft, 200) : reply({ error: accessErrors[404] }, 404);
+      } catch {
+        process.stderr.write("web.job_review_failed\n");
+        return reply({ error: accessErrors[503] }, 503);
+      }
+    },
     async status(projectId: string, jobId: string): Promise<Response> {
       const denied = await check(projectId);
       if (denied) return denied;
