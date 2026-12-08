@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { once } from "node:events";
@@ -37,6 +37,10 @@ test("direct job requests require a verified owner with access to that project",
     assert.equal(submit.headers.get("cache-control"), "private, no-store");
     assert.equal((await operations.status(project, "aabb0099-aabb-4999-9999-999999999999")).status, expected);
     assert.equal((await operations.review(project, "aabb0099-aabb-4999-9999-999999999999")).status, expected);
+    const file = await operations.download(project, "aabb0099-aabb-4999-9999-999999999999");
+    assert.equal(file.status, expected);
+    assert.equal(file.headers.get("cache-control"), "private, no-store");
+    assert.equal(file.headers.has("content-disposition"), false);
   }
 });
 
@@ -122,6 +126,7 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   });
   await schema.query(migrate);
   await schema.query(await readFile(new URL("../../db/migrations/002_grounded_drafts.sql", import.meta.url), "utf8"));
+  await schema.query(await readFile(new URL("../../db/migrations/016_docx.sql", import.meta.url), "utf8"));
   const operations = makeJobOperations(config, async () => owner, () => makePostgresJobStore(web));
 
   // The Vercel/Next API sees these operations; only the identity adapter is substituted.
@@ -142,6 +147,31 @@ from patent_worker.draft import ScriptedAdapter
 from patent_worker.worker import run_once
 
 scenario = os.environ["PATENT_TEST_SCRIPT"]
+
+if scenario in ("export-at-limit", "export-too-large"):
+    import zipfile
+    from docx.opc import phys_pkg
+
+    # Store instead of deflating to exercise the actual 4 MiB limit without
+    # a drawing. The legal ZIP comment brings a real, editable DOCX to the
+    # exact boundary; the renderer, worker, DB and response stay unmodified.
+    target = 4 * 1024 * 1024 + int(scenario == "export-too-large")
+
+    class BoundaryZipFile(zipfile.ZipFile):
+        def __init__(self, file, mode, compression=zipfile.ZIP_STORED):
+            super().__init__(file, mode, zipfile.ZIP_STORED)
+
+        def close(self):
+            stream = self.fp if self.mode == "w" else None
+            super().close()
+            if stream is not None:
+                padding = target - stream.tell()
+                assert 0 <= padding <= 65535
+                with zipfile.ZipFile(stream, "a") as archive:
+                    archive.comment = b"x" * padding
+                assert stream.tell() == target
+
+    phys_pkg.ZipFile = BoundaryZipFile
 
 class Script(ScriptedAdapter):
     def outline(self, context, *, retry):
@@ -182,7 +212,9 @@ class Script(ScriptedAdapter):
         if scenario == "invalid-reference":
             result["paragraphs"][0]["paragraph_refs"] = ["details-01-p99"]
         if scenario == "valid-reference":
-            result["paragraphs"][0]["paragraph_refs"] = ["details-01-p01"]
+            note = next(source for source in context.sources if source["id"] == "S2")
+            result["paragraphs"][0].update(text=note["text"], source_ids=["S2"],
+                                          paragraph_refs=["details-01-p01"])
         return result
 
 with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
@@ -312,6 +344,36 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
     assert.deepEqual(paragraph?.paragraphRefs, ["details-01-p01"]);
   });
 
+  await t.test("downloads an editable private DOCX for the exact structurally valid revision", async () => {
+    const input = structuredClone(fixture);
+    // Exercise Unicode, tabs, line endings, and edge whitespace without changing any element span.
+    input.claims[1].text += "  🚀\tFictional.\r\nSecond line.  ";
+    const { job } = await reviewScenario("valid-reference", input);
+    const response = await operations.download(projectId, job.revisionId);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("content-type"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    assert.equal(response.headers.get("content-disposition"), `attachment; filename="draft-review-${job.revisionId}.docx"`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.equal(response.headers.get("content-length"), String(bytes.length));
+    assert.deepEqual(extractDocx(bytes), [
+      ["Title", "Synthetic case: valid-reference"],
+      ["", "Draft — for review, not for filing"],
+      ["Heading1", "Background"],
+      ["", "This review describes the fictional subject in the supplied notes."],
+      ["Heading1", "Summary"],
+      ["", "The ramp leans into a toy tray so felt moons roll down into it."],
+      ["Heading1", "Detailed Description"],
+      ["", "[0001] The ramp leans into a toy tray so felt moons roll down into it."],
+      ["", "[0002] A piece of felt lines the tray edge and stops a toy moon. (See [0001].)"],
+      ["Heading1", "Claims"],
+      ["", "1. A toy with a striped ramp."],
+      ["", "2. The toy of claim 1 with a felt stop.  🚀\tFictional.\r\nSecond line.  "],
+      ["Heading1", "Abstract"],
+      ["", "The ramp leans into a toy tray so felt moons roll down into it."],
+    ]);
+  });
+
   await t.test("blocks on a required inventor question while showing trace for accepted work", async () => {
     const input = { ...fixture, excerpts: fixture.excerpts.slice(0, 1).map((source) => ({
       ...source, text: "A ramp leans into the tray so playing pieces roll down into it.",
@@ -350,4 +412,107 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
     assert.equal(weak.outcome, "structural_pass");
     assert.equal(weak.trace[1]?.paragraphs[0]?.hasTechnicalSource, true);
   });
+
+  await t.test("a blocked current revision never borrows a previous export; older files are labeled history", async () => {
+    const { job: earlier } = await reviewScenario("history-predecessor");
+    assert.equal(earlier.status, "succeeded");
+    assert.equal(earlier.exports.current, true);
+    assert.ok(!earlier.exports.history.includes(earlier.revisionId));
+    const goodFile = await operations.download(projectId, earlier.revisionId);
+    assert.equal(goodFile.status, 200);
+    const before = await goodFile.arrayBuffer();
+
+    const input = structuredClone(fixture);
+    input.excerpts[1].text = "a felt stop"; // Claim-only evidence, not a technical source.
+    const { job: blocked, report } = await reviewScenario("history-blocked", input);
+    assert.equal(blocked.status, "blocked");
+    assert.ok(report.findings.some((finding) => finding.code === "element_without_technical_evidence"));
+    assert.equal(blocked.exports.current, false);
+    assert.equal(blocked.exports.history[0], earlier.revisionId);
+    assert.ok(blocked.exports.history.includes(first.revisionId));
+    assert.ok(!blocked.exports.history.includes(blocked.revisionId));
+    assert.equal((await operations.download(projectId, blocked.revisionId)).status, 404);
+    assert.equal((await operations.download(projectId, earlier.jobId)).status, 404);
+    assert.equal((await operations.download(projectId, randomUUID())).status, 404);
+    assert.equal((await operations.download("wrong-project", earlier.revisionId)).status, 404);
+    assert.deepEqual(await (await operations.download(projectId, earlier.revisionId)).arrayBuffer(), before);
+  });
+  await t.test("re-exports the saved revision offline with identical visible content twice", async () => {
+    const input = structuredClone(fixture);
+    input.claims[1].text += " Only a fictional tabletop accessory.";
+    const { job } = await reviewScenario("valid-reference", input);
+    const original = await operations.download(projectId, job.revisionId);
+    assert.equal(original.status, 200);
+    const expected = extractDocx(Buffer.from(await original.arrayBuffer()));
+    for (let i = 0; i < 2; i++) {
+      const replay = spawnSync("uv", ["run", "--locked", "--offline", "--directory", "../worker", "python", "-c", `
+import os, sys
+from psycopg import connect
+from psycopg.rows import dict_row
+from patent_worker.docx_export import render_saved_docx
+
+with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], row_factory=dict_row) as conn:
+    sys.stdout.buffer.write(render_saved_docx(conn, sys.argv[1], sys.argv[2]))
+`, projectId, job.revisionId], {
+        env: { ...process.env, PATENT_TEST_WORKER_DATABASE_URL: dsn("patent_worker") },
+      });
+      assert.equal(replay.status, 0, replay.stderr.toString());
+      assert.deepEqual(extractDocx(replay.stdout), expected);
+    }
+  });
+
+  await t.test("serves exactly 4 MiB as raw DOCX, and blocks a package one byte over", async () => {
+    const input = structuredClone(fixture);
+    input.claims[1].text += " Test padding: " + "&".repeat(670_000);
+
+    const { job: allowed } = await reviewScenario("export-at-limit", input);
+    assert.equal(allowed.status, "succeeded");
+    const exact = await operations.download(projectId, allowed.revisionId);
+    assert.equal(exact.status, 200);
+    assert.equal(exact.headers.get("content-length"), "4194304");
+    assert.equal((await exact.arrayBuffer()).byteLength, 4_194_304);
+
+    const { job: rejected, report } = await reviewScenario("export-too-large", input);
+    assert.equal(rejected.status, "blocked");
+    assert.equal(report.outcome, "blocked");
+    assert.ok(report.findings.some((finding) => finding.code === "docx_too_large" && finding.severity === "block"));
+    assert.equal(rejected.exports.current, false);
+    assert.equal(rejected.exports.history[0], allowed.revisionId);
+    assert.equal((await operations.download(projectId, rejected.revisionId)).status, 404);
+  });
+
 });
+
+
+function extractDocx(bytes: Buffer): [string, string][] {
+  // Independent WordprocessingML extraction; archive bytes/metadata aren't the review contract.
+  const extracted = spawnSync("uv", ["run", "--locked", "--directory", "../worker", "python", "-c", String.raw`
+import io, json, sys, zipfile
+from xml.etree import ElementTree
+
+namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as docx:
+    settings = ElementTree.fromstring(docx.read("word/settings.xml"))
+    assert settings.find(f"{namespace}documentProtection") is None
+    document = ElementTree.fromstring(docx.read("word/document.xml"))
+    result = []
+    for paragraph in document.findall(f"./{namespace}body/{namespace}p"):
+        style = paragraph.find(f"./{namespace}pPr/{namespace}pStyle")
+        text = []
+        for node in paragraph.iter():
+            match node.tag.removeprefix(namespace):
+                case "t":
+                    text.append(node.text or "")
+                case "tab":
+                    text.append("\t")
+                case "br":
+                    text.append("\n")
+                case "cr":
+                    text.append("\r")
+        result.append(["" if style is None else style.attrib[f"{namespace}val"], "".join(text)])
+    print(json.dumps(result))
+`], { input: bytes, encoding: "utf8" });
+  assert.equal(extracted.status, 0, extracted.stderr);
+  return JSON.parse(extracted.stdout);
+}

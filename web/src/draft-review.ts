@@ -34,4 +34,7 @@ export type DraftReport = {
   questions: DraftQuestion[];
 };
 
-export type DraftReview = Job & { report: DraftReport | null };
+export type DraftReview = Job & {
+  report: DraftReport | null;
+  exports: { current: boolean; history: string[] };
+};

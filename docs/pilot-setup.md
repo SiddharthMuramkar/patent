@@ -21,3 +21,9 @@ The app only accepts an explicitly synthetic classification and owner attestatio
 ## Grounded draft review
 
 The review operation is `GET /api/projects/:projectId/jobs/:jobId/review`, with the same owner and project checks as status. The worker drafts Background and ordered Detailed Description slots before deriving Summary and Abstract. It does not send to a provider. A blocked revision retains valid paragraphs, questions and findings; copy-only claim sources never qualify as technical evidence. Use the trace to read approved excerpts at their source locators and judge support yourself.
+
+## Private DOCX and offline replay
+
+`GET /api/projects/:projectId/revisions/:revisionId/docx` rechecks owner and project access and returns only that revision's successful export. Files are editable, marked **Draft — for review, not for filing**, and limited to 4 MiB of final DOCX bytes. The job review labels prior successful files separately; a blocked revision never serves one as its own. Edits in Word do not update the accepted draft.
+
+For a reproducibility check, use a trusted, isolated local database restore. With the locked worker environment and a `psycopg` connection using `dict_row`, call `patent_worker.docx_export.render_saved_docx(connection, project_id, revision_id)`. It reads the frozen inputs, accepted outline and blocks, and recorded versions, and returns raw DOCX bytes without inference or a write. Compare extracted headings, text, numbers and references, not ZIP metadata. Never rerender by substituting a newer profile or renderer for the stored version.

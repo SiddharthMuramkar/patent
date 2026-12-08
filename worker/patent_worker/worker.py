@@ -11,6 +11,7 @@ from .draft import (
     DraftAdapter, InvalidDraft, JsonObject, ScriptedAdapter, accepted_block, accepted_outline,
     outline_context, slot_context, slot_plan,
 )
+from .docx_export import ExportBlocked, render_docx
 from .review import review_report
 
 log = logging.getLogger("patent_worker")
@@ -76,7 +77,7 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
     attempts = saved["attempts"] if saved else {}
 
     def publish(stage: str, *, checkpoint: bool = False, report: JsonObject | None = None,
-                status: str = "running", code: str | None = None) -> None:
+                status: str = "running", code: str | None = None, artifact: bytes | None = None) -> None:
         with conn.transaction():
             # Lock/fence the job before touching its checkpoint. No adapter call
             # happens in this transaction. Review and terminal state are atomic.
@@ -102,6 +103,12 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                     """,
                     (job["id"], Jsonb(outline) if outline is not None else None,
                      Jsonb(blocks), Jsonb(attempts), Jsonb(report) if report is not None else None),
+                )
+
+            if artifact is not None:
+                conn.execute(
+                    "INSERT INTO patent.docx_exports (revision_id, contents) VALUES (%s, %s)",
+                    (job["revision_id"], artifact),
                 )
 
     def generate(stage: str, send: Callable[[bool], object], validate: Callable[[object], T]) -> T:
@@ -165,5 +172,16 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
         "succeeded"
     )
     code = failure.code if failure else None
-    publish(failure.stage if failure else "review", report=report, status=status, code=code)
+    stage = failure.stage if failure else "review"
+    artifact = None
+    if status == "succeeded":
+        try:
+            artifact = render_docx(intake, revision["versions"], report)
+        except ExportBlocked as error:
+            code = str(error)
+            stage = "export"
+            status = "blocked"
+            report["outcome"] = "blocked"
+            report["findings"].append({"code": code, "severity": "block"})
+    publish(stage, report=report, status=status, code=code, artifact=artifact)
     log.info("worker.job_finished job=%s status=%s code=%s", job["id"], status, code)

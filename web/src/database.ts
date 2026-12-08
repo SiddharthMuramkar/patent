@@ -15,6 +15,7 @@ export type JobStore = {
   submit(projectId: string, intake: Intake): Promise<Job>;
   status(projectId: string, jobId: string): Promise<Job | null>;
   review(projectId: string, jobId: string): Promise<DraftReview | null>;
+  download(projectId: string, revisionId: string): Promise<Buffer | null>;
 };
 
 // Revisions freeze the drafting and template versions used by the worker.
@@ -22,7 +23,7 @@ export const revisionVersions = {
   intake: "synthetic-intake-v1",
   profile: "pilot-profile-v1",
   prompt: "grounded-draft-v1",
-  renderer: "not-available-v1",
+  renderer: "review-docx-v1",
 };
 
 const jobColumns = `j.id AS "jobId", j.revision_id AS "revisionId", j.status, j.stage, j.error_code AS "errorCode"`;
@@ -77,9 +78,32 @@ export function makePostgresJobStore(pool: Pool): JobStore {
       );
       return result.rows[0] ?? null;
     },
+    async download(projectId, revisionId) {
+      const result = await pool.query<{ contents: Buffer }>(
+        `SELECT a.contents
+           FROM patent.docx_exports a JOIN patent.revisions r ON r.id = a.revision_id
+           JOIN patent.jobs j ON j.revision_id = r.id
+          WHERE r.project_id = $1 AND r.id = $2 AND j.status = 'succeeded'`,
+        [projectId, revisionId],
+      );
+      return result.rows[0]?.contents ?? null;
+    },
     async review(projectId, jobId) {
       const result = await pool.query<DraftReview>(
-        `SELECT ${jobColumns}, d.report
+        `SELECT ${jobColumns}, d.report,
+                jsonb_build_object(
+                  'current', j.status = 'succeeded' AND EXISTS (
+                    SELECT 1 FROM patent.docx_exports a WHERE a.revision_id = r.id
+                  ),
+                  'history', COALESCE((
+                    SELECT jsonb_agg(previous.id ORDER BY previous.created_at DESC, previous.id DESC)
+                      FROM patent.revisions previous
+                      JOIN patent.docx_exports a ON a.revision_id = previous.id
+                      JOIN patent.jobs completed ON completed.revision_id = previous.id
+                     WHERE previous.project_id = r.project_id AND completed.status = 'succeeded'
+                       AND (previous.created_at, previous.id) < (r.created_at, r.id)
+                  ), '[]'::jsonb)
+                ) AS exports
            FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
            LEFT JOIN patent.drafts d ON d.job_id = j.id
           WHERE r.project_id = $1 AND j.id = $2`,
