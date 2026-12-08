@@ -1,12 +1,16 @@
-# Patent drafting agent — v1 spec
+# Patent drafting agent — production spec
 
 ## Outcome
 
 Turn supplied claims, inventor notes, and optional labeled drawings into an editable patent specification **for human review**. A hosted LLM drafts the prose. Code owns the workflow, checks, and document assembly. No local model, fine-tuning, or training data.
 
-Start with a local CLI and files. Support one English-language, jurisdiction-neutral utility patent **review** template. It is not an office-specific filing format. Generating or rewriting claims, prior-art search, drawing generation, and filing are out of scope.
+Deliver a live web app on Vercel with WorkOS sign-in and OpenRouter for approved model calls. Authorized users can submit intake, see job progress and review findings, resume interrupted drafts, and privately download the correct revision's DOCX. A local CLI is optional developer tooling, not a deliverable or release milestone.
+
+Support one English-language, jurisdiction-neutral utility patent **review** template. It is not an office-specific filing format. Generating or rewriting claims, prior-art search, drawing generation, and filing are out of scope.
 
 ## Inputs and outputs
+
+These names describe data and export contracts, not a requirement to use local files in production.
 
 | File | Contract |
 | --- | --- |
@@ -35,11 +39,13 @@ Start with a local CLI and files. Support one English-language, jurisdiction-neu
 ## Reproducibility and confidentiality
 
 - Same frozen intake, draft, drawings, and renderer/profile versions → same section order, text, numbering, and references. Re-export without a model call. Fresh model prose can differ; DOCX zip metadata is not part of the guarantee.
-- The hosted model adapter is the only network path. Block model calls until the provider and its retention/training settings are approved and the project explicitly opts in to sharing. Send only relevant excerpts. No web retrieval, raw prompts/responses in telemetry, or undisclosed fallback provider. Use synthetic inputs until approved.
+- Only the approved model adapter can send drafting excerpts from the workflow to an external inference provider. Block model calls until OpenRouter and the exact upstream endpoint and its retention/training settings are approved and the project explicitly opts in to sharing. Send only relevant excerpts. No web retrieval, raw prompts/responses in telemetry, or undisclosed fallback provider. Use synthetic inputs until approved.
 - Keep the review template versioned. Add filing profiles only when a jurisdiction and application type are chosen and their current rules are verified. Never infer the jurisdiction from location.
 
 ## Done when
 
+- On the production URL, a signed-in authorized user submits synthetic intake, sees the review findings and trace map, and downloads the correct DOCX. Anonymous and unauthorized users cannot access intake, job status, or artifacts.
+- In production, a worker restart preserves accepted blocks and resumes the job without restarting the draft. Verify failure reporting, backup/restore, and the procedure for rolling back a release. Keep real invention material disabled until the confidentiality gate is approved.
 - A synthetic case with independent and dependent claims and a labeled drawing yields a readable DOCX, verbatim claim bodies, and a complete trace map. A no-drawing case omits the drawing section.
 - Fixtures with a bad dependency, missing element mapping, invalid source ID, dangling figure reference, or unresolved technical gap produce actionable blockers and no DOCX for that revision.
 - A malformed model response cannot change the template or claim text. Resume after a failed slot without regenerating accepted blocks for that intake revision.
