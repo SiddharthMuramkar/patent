@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { signInPath } from "../src/studio-paths";
+import { signInPath, workspacePath } from "../src/studio-paths";
 import styles from "./studio-shell.module.css";
 
 type View = "workspace" | "references";
@@ -100,7 +100,7 @@ export function StudioGate({
             <p className={styles.gateCopy}>{copy.body}</p>
             {state === "signed-out" && <a className={styles.primary} href={signInPath(job)}>Continue with WorkOS <StudioIcon name="arrow" /></a>}
             {state === "restricted" && <SignOut />}
-            {state === "unavailable" && <a className={styles.primary} href={reference ? "/public-references" : "/workspace"}>Try again <StudioIcon name="arrow" /></a>}
+            {state === "unavailable" && <a className={styles.primary} href={reference ? "/public-references" : workspacePath(job)}>Try again <StudioIcon name="arrow" /></a>}
             <p className={styles.pilotNote}>Private pilot · Fictional cases only</p>
           </div>
           <div className={styles.gatePlate} aria-hidden="true">
