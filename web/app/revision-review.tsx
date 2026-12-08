@@ -1,4 +1,5 @@
 import type { DraftReport } from "../src/draft-review";
+import { DraftQuestionFollowUp, useEvidenceFollowUps, WeakSourceFollowUp } from "./evidence-follow-up";
 
 const findingText: Record<string, string> = {
   malformed_outline: "The outline did not match the required structure.",
@@ -30,7 +31,13 @@ const sectionState = {
   pending: "Not drafted",
 };
 
-export function RevisionReview({ report }: { report: DraftReport }) {
+export function RevisionReview({ report, evidenceUrl }: { report: DraftReport; evidenceUrl?: string }) {
+  const evidence = useEvidenceFollowUps(evidenceUrl);
+  const workflow = evidenceUrl && evidence.items
+    ? { endpoint: evidenceUrl, items: evidence.items, onSaved: evidence.refresh }
+    : null;
+  const paragraphSlots = new Map(report.sections.flatMap(({ slotId, paragraphs }) =>
+    paragraphs.map(({ id }) => [id, slotId] as const)));
   return (
     <section className="pilot-progress pilot-review" aria-labelledby="pilot-review-title">
       <h2 id="pilot-review-title">Draft review</h2>
@@ -54,11 +61,20 @@ export function RevisionReview({ report }: { report: DraftReport }) {
       ) : <p>No structural findings.</p>}
 
       <h3>Inventor questions</h3>
+      {evidenceUrl && (
+        <div role="status">
+          {evidence.loadError ? "Could not load evidence follow-ups. " : !workflow ? "Loading evidence follow-ups…" : null}
+          {evidence.loadError && <button type="button" onClick={evidence.refresh}>Try again</button>}
+        </div>
+      )}
       {report.questions.length ? (
         <ul>{report.questions.map((question) => (
-          <li key={question.id}><code>{question.elementId}</code> in <code>{question.slotId}</code>: {question.text}</li>
+          <li key={question.id}>
+            <code>{question.elementId}</code> in <code>{question.slotId}</code>: {question.text}
+            {workflow && <DraftQuestionFollowUp {...workflow} questionId={question.id} />}
+          </li>
         ))}</ul>
-      ) : <p>No inventor questions.</p>}
+      ) : <p>No worker-generated questions. Flag a weak source below to add your own.</p>}
 
       <h3>Element → paragraph → source</h3>
       <ul>{report.trace.map(({ claimId, elementId, paragraphs }) => (
@@ -71,7 +87,13 @@ export function RevisionReview({ report }: { report: DraftReport }) {
                 {!hasTechnicalSource && <> — no qualifying evidence</>}
                 <ul>{sourceIds.map((id) => {
                   const source = report.sources.find((entry) => entry.id === id);
-                  return <li key={id}><a href={`#source-${encodeURIComponent(id)}`}>{id} — {source?.locator}</a></li>;
+                  const slotId = paragraphSlots.get(paragraphId);
+                  return (
+                    <li key={id}>
+                      <a href={`#source-${encodeURIComponent(id)}`}>{id} — {source?.locator}</a>
+                      {workflow && slotId && <WeakSourceFollowUp {...workflow} target={{ elementId, paragraphId, slotId, sourceId: id }} />}
+                    </li>
+                  );
                 })}</ul>
               </li>
             ))}</ul>
@@ -110,6 +132,13 @@ export function RevisionReview({ report }: { report: DraftReport }) {
         <section key={source.id} aria-labelledby={`source-${source.id}`}>
           <h4 id={`source-${source.id}`}><code>{source.id}</code> · {source.locator}</h4>
           <p className="pilot-span">{source.text}</p>
+          {source.answerTo && (
+            <p>Approved for <code>{source.answerTo.elementId}</code> in <code>{source.answerTo.slotId}</code>.{" "}
+              <a href={`?job=${encodeURIComponent(source.answerTo.jobId)}#evidence-question-${encodeURIComponent(source.answerTo.questionId)}`}>
+                See original inventor question
+              </a>
+            </p>
+          )}
           {source.claimTextOnly && <p className="pilot-hint">This excerpt reproduces claim text and does not qualify as separate evidence.</p>}
         </section>
       ))}

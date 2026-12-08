@@ -130,6 +130,7 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   });
   await schema.query(migrate);
   await schema.query(await readFile(new URL("../../db/migrations/002_grounded_drafts.sql", import.meta.url), "utf8"));
+  await schema.query(await readFile(new URL("../../db/migrations/018_evidence_followup.sql", import.meta.url), "utf8"));
   const operations = makeJobOperations(config, async () => owner, () => makePostgresJobStore(web));
   // Seed the status the old worker wrote before applying the forward migration.
   const legacy = await (await operations.submit(newRequest({ ...fixture, title: "Legacy adapter failure" }), projectId)).json() as Job;
@@ -210,7 +211,8 @@ class Script(ScriptedAdapter):
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
     options = {"lease_seconds": 2} if scenario in ("kill", "stale") else {}
-    if not run_once(conn, Script(), **options):
+    claimed = run_once(conn, Script(), **options)
+    if claimed == (scenario == "pending-evidence"):
         raise SystemExit(1)
 `], {
       env: {
@@ -464,6 +466,94 @@ poll_queue({"conninfo": os.environ["PATENT_TEST_WORKER_DATABASE_URL"]}, max_idle
     assert.equal(report.trace[0]?.paragraphs[0]?.paragraphId, "details-01-p01");
     assert.deepEqual(report.trace[1]?.paragraphs, []);
     assert.doesNotMatch(logs, /send:(summary|abstract)/);
+  });
+
+  await t.test("flag a structurally valid weak source; only approval creates a fully fresh draft and trace", async () => {
+    const weakSource = { ...fixture.excerpts[1], text: "The toy includes a felt stop." };
+    const { job: old, report } = await reviewScenario("weak-evidence", {
+      ...fixture, excerpts: [fixture.excerpts[0], weakSource],
+    });
+    assert.equal(report.outcome, "structural_pass");
+    assert.equal(report.trace[1]?.paragraphs[0]?.hasTechnicalSource, true);
+    assert.equal(report.findings.some(({ severity }) => severity === "block"), false);
+
+    const flag = {
+      action: "flag", elementId: "C2.E1", slotId: "details-02", paragraphId: "details-02-p01", sourceId: "S2",
+      question: "What fixes the stop in place, and how does it catch the piece?", syntheticAttestation: true,
+    } as const;
+    const act = (body: unknown, operationsForIdentity = operations, project = projectId, job = old.jobId, from = origin) =>
+      operationsForIdentity.changeEvidence(new Request(`${origin}/api/projects/${project}/jobs/${job}/evidence`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: from },
+        body: JSON.stringify(body),
+      }), project, job);
+    const read = async () => {
+      const response = await operations.evidence(projectId, old.jobId);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      return await response.json();
+    };
+
+    assert.equal((await act(flag, guest)).status, 403);
+    assert.equal((await act(flag, operations, "wrong-project")).status, 404);
+    assert.equal((await act(flag, operations, projectId, randomUUID())).status, 404);
+    assert.equal((await act(flag, operations, projectId, old.jobId, "https://elsewhere.example.test")).status, 403);
+    assert.equal((await act({ ...flag, syntheticAttestation: false })).status, 422);
+    assert.equal((await act({ ...flag, sourceId: "S1" })).status, 409);
+    assert.equal((await act({ ...flag, slotId: "details-01" })).status, 409);
+    assert.deepEqual(await read(), []);
+    assert.equal((await act(flag)).status, 200);
+    const [requested] = await read();
+    assert.match(requested.id, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(requested, {
+      id: requested.id, question: flag.question, elementId: flag.elementId, slotId: flag.slotId,
+      paragraphId: flag.paragraphId, sourceId: flag.sourceId, draftQuestionId: null,
+      state: "requested", answer: null, nextJobId: null,
+    });
+    assert.equal((await act(flag)).status, 409);
+
+    const answer = "Adhesive on the underside anchors a strip of material across the tray, where rolling pieces hit it and stop.";
+    assert.equal((await act({ action: "approve", questionId: requested.id, answerId: randomUUID() })).status, 409);
+    assert.equal((await act({ action: "answer", questionId: requested.id, answer, syntheticAttestation: false })).status, 422);
+    assert.equal((await act({ action: "answer", questionId: requested.id, answer, syntheticAttestation: true })).status, 200);
+    const [pending] = await read();
+    assert.equal(pending.state, "pending");
+    assert.equal(pending.answer.text, answer);
+    assert.equal(pending.nextJobId, null);
+    assert.equal((await act({ action: "approve", questionId: requested.id, answerId: randomUUID() })).status, 409);
+    const pendingRun = startScript("pending-evidence");
+    assert.equal((await pendingRun.exit)[0], 0, Buffer.concat(pendingRun.logs).toString());
+    assert.doesNotMatch(Buffer.concat(pendingRun.logs).toString(), /^send:/m);
+    const before = await (await operations.review(projectId, old.jobId)).json() as DraftReview;
+    assert.deepEqual(before.report, report);
+    assert.doesNotMatch(JSON.stringify(before.report), /Adhesive on the underside/);
+
+    const approval = { action: "approve", questionId: requested.id, answerId: pending.answer.id };
+    const approvals = await Promise.all([act(approval), act(approval)]);
+    assert.deepEqual(approvals.map(({ status }) => status).sort(), [200, 409]);
+    const fresh = await approvals.find(({ status }) => status === 200)!.json() as Job;
+    assert.notEqual(fresh.jobId, old.jobId);
+    assert.notEqual(fresh.revisionId, old.revisionId);
+    assert.equal(fresh.status, "queued");
+    assert.equal((await (await operations.review(projectId, fresh.jobId)).json() as DraftReview).report, null);
+    assert.equal((await read())[0]?.state, "approved");
+    assert.equal((await read())[0]?.nextJobId, fresh.jobId);
+
+    const freshRun = startScript("after-evidence-approval");
+    assert.equal((await freshRun.exit)[0], 0, Buffer.concat(freshRun.logs).toString());
+    assert.deepEqual(Buffer.concat(freshRun.logs).toString().match(/^send:.+$/gm), [
+      "send:outline:0", "send:background:0", "send:details-01:0", "send:details-02:0", "send:summary:0", "send:abstract:0",
+    ]);
+    const reworked = await (await operations.review(projectId, fresh.jobId)).json() as DraftReview;
+    assert.equal(reworked.report?.outcome, "structural_pass");
+    const approvedSource = reworked.report.sources.find(({ text }) => text === answer);
+    assert.ok(approvedSource);
+    assert.deepEqual(approvedSource.answerTo, {
+      questionId: requested.id, jobId: old.jobId, slotId: "details-02", elementId: "C2.E1",
+    });
+    assert.deepEqual(reworked.report.trace[1]?.paragraphs[0]?.sourceIds, [approvedSource.id]);
+    assert.deepEqual(reworked.report.claims, report.claims);
+    assert.deepEqual((await (await operations.review(projectId, old.jobId)).json() as DraftReview).report, report);
   });
 
   await t.test("a link to claim text does not qualify; a weak but approved link is not a substantive finding", async () => {

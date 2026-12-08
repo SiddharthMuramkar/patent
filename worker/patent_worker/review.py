@@ -57,6 +57,7 @@ def review_report(intake: JsonObject, outline: list[JsonObject] | None,
     sources = [{
         "id": source["id"], "locator": source["locator"], "text": source["text"],
         "claimTextOnly": is_claim_text(source["text"]),
+        **({"answerTo": source["answerTo"]} if "answerTo" in source else {}),
     } for source in intake["excerpts"] if source["approved"]]
     technical_sources = {source["id"] for source in sources if not source["claimTextOnly"]}
     findings: list[JsonObject] = []
