@@ -145,6 +145,7 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   await schema.query(await readFile(new URL("../../db/migrations/015_recovery.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/016_docx.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/018_evidence_followup.sql", import.meta.url), "utf8"));
+  await schema.query(await readFile(new URL("../../db/migrations/019_inference_gate.sql", import.meta.url), "utf8"));
   assert.deepEqual(await (await operations.status(projectId, legacy.jobId)).json(), {
     ...legacy, status: "paused", stage: "details-02", errorCode: "scripted_adapter_failed",
   });
