@@ -1,0 +1,12 @@
+.button { margin-block-start: .7rem; min-block-size: 3rem; }
+.exactQuery {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: .35rem;
+  padding: .55rem;
+  margin-block: .6rem;
+  background: var(--paper);
+}
+.sources { margin: 0; padding-inline-start: 1.3rem; overflow-wrap: anywhere; }
+.sources li + li { margin-block-start: .6rem; }
