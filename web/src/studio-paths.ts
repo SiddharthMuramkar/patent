@@ -1,4 +1,5 @@
 export const jobIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const publicStudioOrigin = "https://shipped-it.dev";
 export const legacyPilotHost = "patent-drafting-pilot.vercel.app";
 
 export function trackingJob(value: string | string[] | null | undefined): string | undefined {
@@ -32,4 +33,10 @@ export function studioPageRedirect(url: URL, authOrigin?: string, canonicalOrigi
     if (pathname === "/workspace") return new URL(workspacePath(job), target);
     if (pathname === "/sign-in") return new URL(signInPath(job), target);
   }
+}
+
+// Publishing the frontend does not enable the owner workspace or OAuth on the new hostname.
+export function isStudioPublicOnly(url: URL, authOrigin?: string, canonicalOrigin?: string): boolean {
+  return (url.hostname === "shipped-it.dev" || url.hostname === "www.shipped-it.dev") &&
+    (url.origin !== publicStudioOrigin || authOrigin !== publicStudioOrigin || canonicalOrigin !== publicStudioOrigin);
 }

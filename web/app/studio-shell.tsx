@@ -65,7 +65,7 @@ export function StudioShell({ active, children }: { active: View; children: Reac
 
 export function StudioGate({
   state, job, reference = false,
-}: { state: "signed-out" | "restricted" | "unavailable" | "preview"; job?: string; reference?: boolean }) {
+}: { state: "signed-out" | "restricted" | "unavailable" | "preview" | "public-only"; job?: string; reference?: boolean }) {
   const copy = {
     "signed-out": {
       title: reference ? "Public references" : "Your drafting workspace.",
@@ -76,6 +76,10 @@ export function StudioGate({
     restricted: {
       title: "Access is restricted.",
       body: "Only the verified owner can enter this pilot. Sign out before trying a different account.",
+    },
+    "public-only": {
+      title: "Private pilot.",
+      body: "You’re on the public Patent Studio site. Owner sign-in and drafting are not open here yet.",
     },
     preview: {
       title: "Design preview.",
@@ -104,7 +108,7 @@ export function StudioGate({
             <p className={styles.gateCopy}>{copy.body}</p>
             {state === "signed-out" && <a className={styles.primary} href={signInPath(job)}>Continue with WorkOS <StudioIcon name="arrow" /></a>}
             {state === "restricted" && <SignOut />}
-            {state === "preview" && <a className={styles.primary} href="/">Back to overview <StudioIcon name="arrow" /></a>}
+            {(state === "preview" || state === "public-only") && <a className={styles.primary} href="/">Back to overview <StudioIcon name="arrow" /></a>}
             {state === "unavailable" && <a className={styles.primary} href={reference ? "/public-references" : workspacePath(job)}>Try again <StudioIcon name="arrow" /></a>}
             <p className={styles.pilotNote}>Private pilot · Fictional cases only</p>
           </div>
