@@ -9,6 +9,7 @@ export type DraftFinding = {
   severity: "block" | "warning";
   slotId?: string;
   paragraphId?: string;
+  relatedParagraphId?: string;
   elementId?: string;
   questionId?: string;
 };

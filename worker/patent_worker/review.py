@@ -74,6 +74,7 @@ def review_report(intake: JsonObject, outline: list[JsonObject] | None,
     sections = []
     questions: list[JsonObject] = []
     detail_paragraphs: list[JsonObject] = []
+    description_paragraphs: list[JsonObject] = []
     for slot in slot_plan(outline):
         slot_id = slot["slotId"]
         block = blocks.get(slot_id)
@@ -87,8 +88,11 @@ def review_report(intake: JsonObject, outline: list[JsonObject] | None,
         for question in block["questions"]:
             questions.append(question)
             finding("required_gap", slotId=slot_id, elementId=question["elementId"], questionId=question["id"])
+        paragraphs = [{**p, "slotId": slot_id} for p in block["paragraphs"]]
         if slot["kind"] == "details":
-            detail_paragraphs.extend({**p, "slotId": slot_id} for p in block["paragraphs"])
+            detail_paragraphs.extend(paragraphs)
+        if slot["kind"] in ("background", "details", "summary", "drawings"):
+            description_paragraphs.extend(paragraphs)
 
     trace = []
     for claim in claims:
@@ -105,16 +109,17 @@ def review_report(intake: JsonObject, outline: list[JsonObject] | None,
             if not any(paragraph["hasTechnicalSource"] for paragraph in linked):
                 finding("element_without_technical_evidence", elementId=element_id)
 
-    seen: set[str] = set()
-    for paragraph in detail_paragraphs:
+    seen: dict[str, str] = {}
+    for paragraph in description_paragraphs:
         text = paragraph["text"]
         location = {"slotId": paragraph["slotId"], "paragraphId": paragraph["id"]}
         if text in seen:
-            finding("duplicate_paragraph", severity="warning", **location)
-        seen.add(text)
-        if re.search(r"\bclaims?\s+(?:no\.\s*)?\d", text, re.I):
+            finding("duplicate_paragraph", severity="warning", relatedParagraphId=seen[text], **location)
+        else:
+            seen[text] = paragraph["id"]
+        if re.search(r"\bclaims?\s+(?:nos?\.?\s*|#\s*)?[\[(]?\s*\d", text, re.I):
             finding("numbered_claim_reference", severity="warning", **location)
-        if re.search(r"\b(?:must always|only possible|best[- ]in[- ]class|revolutionary|world[- ]first)\b", text, re.I):
+        if re.search(r"\b(?:must always|only possible|necessarily|indispensable|best[- ]in[- ]class|revolutionary|world[- ]first)\b", text, re.I):
             finding("potentially_limiting_language", severity="warning", **location)
         for entry in intake.get("glossary", []):
             term = entry["term"]

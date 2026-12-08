@@ -60,6 +60,7 @@ export function RevisionReview({ report, evidenceUrl }: { report: DraftReport; e
             {finding.slotId && <> Slot: <code>{finding.slotId}</code>.</>}
             {finding.elementId && <> Element: <code>{finding.elementId}</code>.</>}
             {finding.paragraphId && <> <a href={`#paragraph-${finding.paragraphId}`}>{finding.paragraphId}</a>.</>}
+            {finding.relatedParagraphId && <> Matches <a href={`#paragraph-${finding.relatedParagraphId}`}>{finding.relatedParagraphId}</a>.</>}
           </li>
         ))}</ul>
       ) : <p>No structural findings.</p>}

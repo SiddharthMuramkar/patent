@@ -30,6 +30,13 @@ export function useEvidenceFollowUps(endpoint?: string) {
     return () => controller.abort();
   }, [endpoint, reload]);
 
+  useEffect(() => {
+    if (!items) return;
+    const anchor = window.location.hash.slice(1);
+    if (!items.some(({ id }) => anchor === `evidence-question-${id}`)) return;
+    document.getElementById(anchor)?.scrollIntoView({ block: "center" });
+  }, [items]);
+
   const refresh = () => setReload((value) => value + 1);
   return { items, loadError, refresh };
 }
@@ -51,7 +58,12 @@ function EvidenceForm({ endpoint, label, button, command, onSaved, children }: F
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
-    const body = command(new FormData(event.currentTarget));
+    const form = new FormData(event.currentTarget);
+    const body = command(form);
+    if (body.action !== "approve" && form.get("synthetic") !== "yes") {
+      setFeedback("Confirm that this is fictional pilot material.");
+      return;
+    }
     setPending(true);
     setFeedback("");
     try {
@@ -98,7 +110,7 @@ function FictionalText({ name, label, help, maxLength, defaultValue }: {
       <p className="pilot-hint" id={`${id}-help`}>{help}</p>
       <textarea id={id} name={name} aria-describedby={`${id}-help`} rows={3} maxLength={maxLength} defaultValue={defaultValue} required />
       <label className="pilot-check" htmlFor={`${id}-attest`}>
-        <input id={`${id}-attest`} name="synthetic" type="checkbox" required /> This is fictional pilot material.
+        <input id={`${id}-attest`} name="synthetic" type="checkbox" value="yes" required /> This is fictional pilot material.
       </label>
     </>
   );
