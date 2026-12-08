@@ -51,7 +51,9 @@ function Brand() {
   );
 }
 
-export function Landing() {
+export function Landing({ publicOnly = false }: { publicOnly?: boolean }) {
+  const pilotPath = publicOnly ? "/pilot-status" : "/workspace";
+  const pilotAction = publicOnly ? "Pilot status" : "Open workspace";
   return (
     <div className={styles.landing}>
       <header className={styles.header}>
@@ -61,7 +63,7 @@ export function Landing() {
             <a href="#how-it-works">How it works</a>
             <a href="#sample-evidence">Sample evidence</a>
           </nav>
-          <a href="/workspace" className={styles.ownerLink}>Owner sign-in <Arrow /></a>
+          <a href={pilotPath} className={styles.ownerLink}>{publicOnly ? pilotAction : "Owner sign-in"} <Arrow /></a>
         </div>
       </header>
 
@@ -72,7 +74,7 @@ export function Landing() {
             <h1 id="landing-title">Every paragraph <em>has a source.</em></h1>
             <p className={styles.heroDescription}>Turn supplied claims and inventor notes into an editable patent specification. See what supports the draft before it leaves your desk.</p>
             <div className={styles.heroActions}>
-              <a href="/workspace" className={styles.primary}>Open workspace <Arrow /></a>
+              <a href={pilotPath} className={styles.primary}>{pilotAction} <Arrow /></a>
               <a href="#how-it-works" className={styles.secondary}>See the process <Arrow down /></a>
             </div>
             <p className={styles.heroNote}><span className={styles.statusDot} aria-hidden="true" /> Invite-only pilot <span aria-hidden="true">·</span> Synthetic inputs only</p>
@@ -150,9 +152,9 @@ export function Landing() {
           <div className={styles.gateCopy}>
             <p className={styles.gateKicker}><span aria-hidden="true">✦</span> Private pilot</p>
             <h2 id="gate-title">Review the draft. <em>Keep the trail.</em></h2>
-            <p>Invite-only access. Do not enter unpublished invention material.</p>
+            <p>{publicOnly ? "The public overview is live. The private drafting pilot is not open on this address yet." : "Invite-only access. Do not enter unpublished invention material."}</p>
           </div>
-          <a href="/workspace" className={styles.gateButton}>Open workspace <Arrow /></a>
+          <a href={pilotPath} className={styles.gateButton}>{pilotAction} <Arrow /></a>
         </section>
       </main>
 

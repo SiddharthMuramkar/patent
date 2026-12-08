@@ -1,20 +1,35 @@
 import { authkitProxy } from "@workos-inc/authkit-nextjs";
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
-import { studioPageRedirect } from "./src/studio-paths";
+import { isStudioPublicOnly, studioPageRedirect } from "./src/studio-paths";
 import { getWorkosConfig } from "./src/workos-config";
 
-export const config = { matcher: ["/", "/workspace", "/public-references", "/sign-in", "/sign-out"] };
+export const config = { matcher: ["/", "/workspace", "/public-references", "/sign-in", "/sign-out", "/callback", "/api/:path*"] };
+const authPages = new Set(["/workspace", "/public-references", "/sign-out"]);
 
 export async function proxy(request: NextRequest, event: NextFetchEvent) {
   const settings = getWorkosConfig();
-  if (request.method === "GET" || request.method === "HEAD") {
-    const destination = studioPageRedirect(new URL(request.url), settings?.origin, process.env.PATENT_STUDIO_CANONICAL_ORIGIN);
+  const url = new URL(request.url);
+  const canonical = process.env.PATENT_STUDIO_CANONICAL_ORIGIN;
+  const pageRequest = request.method === "GET" || request.method === "HEAD";
+  if (isStudioPublicOnly(url, settings?.origin, canonical)) {
+    if (pageRequest && url.pathname === "/") {
+      return NextResponse.rewrite(new URL("/studio-overview", url));
+    }
+    if (pageRequest && (authPages.has(url.pathname) || url.pathname === "/sign-in")) {
+      return NextResponse.redirect(new URL("/pilot-status", url), { status: 307, headers: { "cache-control": "private, no-store" } });
+    }
+    return new NextResponse("The private pilot isn't open on this address.", {
+      status: 503, headers: { "cache-control": "private, no-store" },
+    });
+  }
+  if (pageRequest) {
+    const destination = studioPageRedirect(url, settings?.origin, canonical);
     if (destination) return NextResponse.redirect(destination, {
       status: 307,
       headers: { "cache-control": "private, no-store" },
     });
   }
-  if (!settings || request.nextUrl.pathname === "/" || request.nextUrl.pathname === "/sign-in") {
+  if (!settings || !authPages.has(url.pathname)) {
     return NextResponse.next();
   }
   try {
