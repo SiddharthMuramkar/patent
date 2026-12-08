@@ -165,16 +165,7 @@ test("requires approval, unambiguous drawing labels, and complete raster files",
 });
 
 test("accepts a real drawing under the raw cap even when its JSON wire body exceeds 2 MiB", async () => {
-  const drawingBytes = spawnSync("python3", ["-c", `
-import random, struct, sys, zlib
-def chunk(key, contents):
-    return struct.pack(">I", len(contents)) + key + contents + struct.pack(">I", zlib.crc32(key + contents))
-rng = random.Random(17)
-image = b"".join(bytes([0]) + rng.randbytes(2400) for _ in range(800))
-sys.stdout.buffer.write(bytes.fromhex("89504e470d0a1a0a") +
-    chunk(b"IHDR", struct.pack(">IIBBBBB", 800, 800, 8, 2, 0, 0, 0)) +
-    chunk(b"IDAT", zlib.compress(image)) + chunk(b"IEND", b""))
-`], { maxBuffer: 3 * 1024 * 1024 });
+  const drawingBytes = spawnSync("python3", ["fixtures/synthetic-limit-drawing.py"], { maxBuffer: 3 * 1024 * 1024 });
   assert.equal(drawingBytes.status, 0, drawingBytes.stderr.toString());
   const input = { ...fixture, drawings: [{ ...suppliedDrawings[0], data: drawingBytes.stdout.toString("base64") }] };
   assert.ok(drawingBytes.stdout.length < 2 * 1024 * 1024);
@@ -224,8 +215,9 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   };
   const schema = new Pool({ connectionString: dsn("patent_schema"), ssl: false });
   const web = new Pool({ connectionString: dsn("patent_web"), ssl: false });
+  const worker = new Pool({ connectionString: dsn("patent_worker"), ssl: false });
   t.after(async () => {
-    await Promise.all([web.end(), schema.end()]);
+    await Promise.all([web.end(), schema.end(), worker.end()]);
     try {
       await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
     } finally {
@@ -249,7 +241,15 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   await schema.query(await readFile(new URL("../../db/migrations/017_drawings.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/018_evidence_followup.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/019_inference_gate.sql", import.meta.url), "utf8"));
+  await schema.query(await readFile(new URL("../../db/migrations/020_public_reference_quota.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/021_frozen_drafting.sql", import.meta.url), "utf8"));
+  await t.test("the migration, web and worker logins each pass the read-only release permission check", async () => {
+    const check = await readFile(new URL("../../db/verify-roles.sql", import.meta.url), "utf8");
+    for (const [pool, login] of [[schema, "patent_schema"], [web, "patent_web"], [worker, "patent_worker"]] as const) {
+      const expected = { login, restricted_login: true, schema_permissions: true, table_permissions: true };
+      assert.deepEqual((await pool.query(check)).rows, [expected]);
+    }
+  });
   assert.deepEqual(await (await operations.status(projectId, legacy.jobId)).json(), {
     ...legacy, status: "paused", stage: "details-02", errorCode: "scripted_adapter_failed",
   });
@@ -262,6 +262,20 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   assert.deepEqual(duplicates.map(({ jobId }) => jobId), Array(3).fill(first.jobId));
   assert.equal(first.status, "queued");
   assert.equal((await operations.status(projectId, randomUUID())).status, 404);
+
+  await t.test("accepts an exact 2 MiB raw JSON envelope and rejects one byte over", async () => {
+    const json = JSON.stringify(fixture);
+    const exact = json + " ".repeat(2_097_152 - Buffer.byteLength(json));
+    for (const [body, expected] of [[exact, 200], [exact + " ", 413]] as const) {
+      const response = await operations.submit(new Request(`${origin}/api/projects/${projectId}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin, "content-length": String(Buffer.byteLength(body)) },
+        body,
+      }), projectId);
+      assert.equal(response.status, expected);
+      if (response.ok) assert.deepEqual(await response.json(), first);
+    }
+  });
 
   const startScript = (scenario: string) => {
     const child = spawn("uv", ["run", "--locked", "--directory", "../worker", "python", "-u", "-c", `
