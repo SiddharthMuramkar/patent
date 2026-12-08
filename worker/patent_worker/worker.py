@@ -24,9 +24,11 @@ class LeaseLost(Exception):
 
 
 class DraftFailed(Exception):
-    def __init__(self, stage: str, code: str, *, blocked: bool = True, paused: bool = False):
+    def __init__(self, stage: str, code: str, *, blocked: bool = True, paused: bool = False,
+                 paragraph_id: str | None = None):
         self.stage = stage
         self.code = code
+        self.paragraph_id = paragraph_id
         self.status = "paused" if paused else "blocked" if blocked else "failed"
 
 
@@ -124,6 +126,7 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
         previous = attempts.get(stage, {})
         count = previous.get("count", 0)
         last_error = previous.get("lastInvalid")
+        last_paragraph = previous.get("paragraphId")
         while count < 2:
             publish(stage)
             count += 1
@@ -131,8 +134,10 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                 result = validate(send(count == 2))
             except ValidationError:
                 last_error = "malformed_outline" if stage == "outline" else "malformed_block"
+                last_paragraph = None
             except InvalidDraft as error:
                 last_error = str(error)
+                last_paragraph = error.paragraph_id
             except InferencePaused as error:
                 raise DraftFailed(stage, str(error), paused=True) from None
             except Exception:
@@ -141,15 +146,18 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
             else:
                 attempts[stage] = {"count": count, "lastInvalid": None}
                 return result
-            attempts[stage] = {"count": count, "lastInvalid": last_error}
+            attempts[stage] = {"count": count, "lastInvalid": last_error,
+                               **({"paragraphId": last_paragraph} if last_paragraph else {})}
             publish(stage, checkpoint=True)
-        raise DraftFailed(stage, last_error or "malformed_block")
+        raise DraftFailed(stage, last_error or "malformed_block", paragraph_id=last_paragraph)
 
     intake = revision["intake"]
     failure = None
     try:
         if (intake.get("dataClass") != "synthetic" or intake.get("syntheticAttestation") is not True
-                or revision["versions"].get("intake") != "synthetic-intake-v1"
+                or revision["versions"].get("intake") != (
+                    "synthetic-intake-v2" if intake.get("drawings") else "synthetic-intake-v1"
+                )
                 or revision["versions"].get("prompt") != "grounded-draft-v1"):
             raise DraftFailed("outline", "unsupported_scripted_input", blocked=False)
         context = outline_context(intake)
@@ -167,7 +175,7 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                     break
                 scoped = slot_context(slot, context, description)
                 blocks[slot_id] = generate(slot_id, lambda retry: adapter.slot(deepcopy(scoped), retry=retry),
-                                           lambda value: accepted_block(value, scoped))
+                                           lambda value: accepted_block(value, scoped, registry=context.drawings))
                 publish(slot_id, checkpoint=True)
             if slot["kind"] == "details":
                 description.extend(blocks[slot_id]["paragraphs"])
@@ -176,6 +184,7 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
 
     report = review_report(intake, outline, blocks, None if failure is None else {
         "code": failure.code, "severity": "block", "slotId": failure.stage,
+        **({"paragraphId": failure.paragraph_id} if failure.paragraph_id else {}),
     })
     status = failure.status if failure else "blocked" if report["outcome"] == "blocked" else "succeeded"
     code = failure.code if failure else None
@@ -183,7 +192,13 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
     artifact = None
     if status == "succeeded":
         try:
-            artifact = render_docx(intake, revision["versions"], report)
+            drawing_files = ()
+            if intake.get("drawings"):
+                frozen_files = conn.execute(
+                    "SELECT drawing_files FROM patent.revisions WHERE id = %s", (job["revision_id"],),
+                ).fetchone()
+                drawing_files = frozen_files["drawing_files"] if frozen_files else ()
+            artifact = render_docx(intake, revision["versions"], report, drawing_files)
         except ExportBlocked as error:
             code = str(error)
             stage = "export"

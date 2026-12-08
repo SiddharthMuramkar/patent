@@ -49,6 +49,8 @@ AS $$
 DECLARE
     current_status text;
     frozen_intake jsonb;
+    frozen_drawings bytea[];
+    frozen_versions jsonb;
     current_report jsonb;
     answer_length integer;
     item patent.evidence_followups%ROWTYPE;
@@ -57,8 +59,8 @@ DECLARE
     next_job uuid;
     next_intake jsonb;
 BEGIN
-    SELECT j.status, r.intake, d.report
-      INTO current_status, frozen_intake, current_report
+    SELECT j.status, r.intake, r.drawing_files, r.versions, d.report
+      INTO current_status, frozen_intake, frozen_drawings, frozen_versions, current_report
       FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
       LEFT JOIN patent.drafts d ON d.job_id = j.id
      WHERE j.id = target_job AND r.project_id = target_project
@@ -137,14 +139,21 @@ BEGIN
                 'text', item.answer, 'approved', true, 'answerTo', jsonb_build_object(
                     'questionId', item.id, 'jobId', target_job, 'slotId', item.slot_id, 'elementId', item.element_id))
         ));
-        IF octet_length(next_intake::text) > 2097152 THEN
+        IF octet_length(next_intake::text) +
+           (SELECT COALESCE(sum(octet_length(image)), 0) FROM unnest(frozen_drawings) AS images(image)) > 2097152 THEN
             RETURN QUERY SELECT 413, NULL::jsonb;
             RETURN;
         END IF;
         -- Question IDs are server allocated; this cannot collide with a normal intake fingerprint.
         -- No checkpoint or accepted draft block is copied to the new job.
-        INSERT INTO patent.revisions (project_id, fingerprint, intake, versions)
-        VALUES (target_project, 'inventor-answer:' || item.id, next_intake, new_versions)
+        -- Keep the drawing-aware renderer and intake contract when copying the
+        -- exact approved original images into the new revision.
+        IF cardinality(frozen_drawings) > 0 THEN
+            new_versions := new_versions || jsonb_build_object('intake', frozen_versions->'intake',
+                                                               'renderer', frozen_versions->'renderer');
+        END IF;
+        INSERT INTO patent.revisions (project_id, fingerprint, intake, versions, drawing_files)
+        VALUES (target_project, 'inventor-answer:' || item.id, next_intake, new_versions, frozen_drawings)
         RETURNING id INTO next_revision;
         INSERT INTO patent.jobs (revision_id) VALUES (next_revision) RETURNING id INTO next_job;
         UPDATE patent.evidence_followups f SET next_job_id = next_job WHERE f.id = item.id;

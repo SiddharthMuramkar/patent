@@ -37,3 +37,9 @@ Render logs `worker.queue_poll` with the window's total queue probes, empty resu
 `GET /api/projects/:projectId/revisions/:revisionId/docx` rechecks owner and project access and returns only that revision's successful export. Files are editable, marked **Draft — for review, not for filing**, and limited to 4 MiB of final DOCX bytes. The job review labels prior successful files separately; a blocked revision never serves one as its own. Edits in Word do not update the accepted draft.
 
 For a reproducibility check, use a trusted, isolated local database restore. With the locked worker environment and a `psycopg` connection using `dict_row`, call `patent_worker.docx_export.render_saved_docx(connection, project_id, revision_id)`. It reads the frozen inputs, accepted outline and blocks, and recorded versions, and returns raw DOCX bytes without inference or a write. Compare extracted headings, text, numbers and references, not ZIP metadata. Never rerender by substituting a newer profile or renderer for the stored version.
+
+### Supplied synthetic drawings
+
+Add a static PNG or JPEG per drawing, with a unique ID, unique label, a description, and explicit approval. The order entered is the order used in the Brief Description of Drawings and the appended image pages. Maximum 24 images; each at most 4,096 pixels per side and 8,388,608 pixels total. The 2 MiB total counts UTF-8 intake metadata plus original image bytes; the JSON wire body has a separate 3 MiB cap to accommodate base64. No original filenames are retained.
+
+The frozen revision contains image bytes privately in Neon. The reviewer sees labels and descriptions, and can download only the exact revision's authorized, structurally valid DOCX. Drafting may use relevant approved descriptions, labels, and stable IDs, but never uploads image bytes. A raw or unknown figure reference blocks export; the Findings panel indicates the slot and paragraph.

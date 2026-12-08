@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import example from "../fixtures/synthetic-intake.json";
+import { DrawingIntake, drawingPayload, type DrawingEntry } from "./drawing-intake";
 import { RevisionReview } from "./revision-review";
 import { RevisionExports } from "./revision-exports";
 import styles from "./pilot.module.css";
@@ -53,8 +54,8 @@ function isPending(job: Job) {
 
 function problemPath(path: string) {
   return path
-    .replace(/^(claims|excerpts|glossary)\.(\d+)/, (_, list, i) =>
-      `${({ claims: "Claim", excerpts: "Excerpt", glossary: "Glossary entry" } as Record<string, string>)[list]} ${Number(i) + 1}`)
+    .replace(/^(claims|excerpts|glossary|drawings)\.(\d+)/, (_, list, i) =>
+      `${({ claims: "Claim", excerpts: "Excerpt", glossary: "Glossary entry", drawings: "Drawing" } as Record<string, string>)[list]} ${Number(i) + 1}`)
     .replace(/\.elements\.(\d+)/, (_, i) => ` / element ${Number(i) + 1}`)
     .replaceAll(".", " / ");
 }
@@ -166,6 +167,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
   const [claims, setClaims] = useState<Claim[]>([]);
   const [excerpts, setExcerpts] = useState<Excerpt[]>([]);
   const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
+  const [drawings, setDrawings] = useState<DrawingEntry[]>([]);
   const [attested, setAttested] = useState(false);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -292,6 +294,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
     })));
     setExcerpts(example.excerpts.map((excerpt) => ({ ...excerpt, key: nextKey(), approved: false })));
     setGlossary(example.glossary.map((entry) => ({ ...entry, key: nextKey() })));
+    setDrawings([]);
     changed();
   }
 
@@ -318,11 +321,18 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
     setProblem(null);
     setPending(true);
     try {
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(drawings.length ? { ...intake, drawings: await drawingPayload(drawings, intake) } : intake);
+      } catch (error) {
+        setProblem({ error: error instanceof Error ? error.message : "Could not prepare the drawing files." });
+        return;
+      }
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         cache: "no-store",
-        body: JSON.stringify(intake),
+        body: serialized,
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
@@ -434,7 +444,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
               <div>
                 <p className={styles.eyebrow}>Drafting workspace</p>
                 <h2 id="pilot-intake-title" tabIndex={-1}>New intake</h2>
-                <p className={styles.helper}>Capture the source text and approvals. Submission freezes the intake for drafting. Max 2 MiB.</p>
+                <p className={styles.helper}>Capture the source text, drawings, and approvals. Submission freezes the intake for drafting. Max 2 MiB total.</p>
               </div>
               <button type="button" onClick={loadExample}>Load fictional example <span aria-hidden="true">↗</span></button>
             </header>
@@ -517,37 +527,41 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
                 const key = nextKey();
                 setExcerpts([...excerpts, { key, id: `S${key}`, locator: "", text: "", approved: false }]);
               }}>Add excerpt</button>
-            </section>
 
-            <section className="pilot-section" aria-labelledby="pilot-glossary-title">
-              <h4 id="pilot-glossary-title">Glossary <span className="pilot-hint">(optional)</span></h4>
-              {glossary.map((entry, index) => {
-                const prefix = `glossary-${entry.key}`;
-                function update(patch: Partial<GlossaryEntry>) {
-                  changed();
-                  setGlossary(glossary.map((item) => item.key === entry.key ? { ...item, ...patch } : item));
-                }
-                return (
-                  <fieldset className="pilot-record" key={entry.key}>
-                    <legend>Glossary entry {index + 1}</legend>
-                    <div className="pilot-grid">
-                      <label htmlFor={`${prefix}-term`}>Term
-                        <input id={`${prefix}-term`} name={`${prefix}-term`} value={entry.term} required onChange={(event) => update({ term: event.target.value })} />
-                      </label>
-                      <label htmlFor={`${prefix}-definition`}>Definition
-                        <input id={`${prefix}-definition`} name={`${prefix}-definition`} value={entry.definition} required
-                          onChange={(event) => update({ definition: event.target.value })} />
-                      </label>
-                    </div>
-                    <button type="button" aria-label={`Remove term ${index + 1}`}
-                      onClick={() => { changed(); setGlossary(glossary.filter((item) => item.key !== entry.key)); }}>Remove term</button>
-                  </fieldset>
-                );
-              })}
-              <button type="button" onClick={() => {
+              <DrawingIntake drawings={drawings} nextKey={nextKey} onChange={(entries) => {
                 changed();
-                setGlossary([...glossary, { key: nextKey(), term: "", definition: "" }]);
-              }}>Add term</button>
+                setDrawings(entries);
+              }} />
+              <section className="pilot-section" aria-labelledby="pilot-glossary-title">
+                <h4 id="pilot-glossary-title">Glossary <span className="pilot-hint">(optional)</span></h4>
+                {glossary.map((entry, index) => {
+                  const prefix = `glossary-${entry.key}`;
+                  function update(patch: Partial<GlossaryEntry>) {
+                    changed();
+                    setGlossary(glossary.map((item) => item.key === entry.key ? { ...item, ...patch } : item));
+                  }
+                  return (
+                    <fieldset className="pilot-record" key={entry.key}>
+                      <legend>Glossary entry {index + 1}</legend>
+                      <div className="pilot-grid">
+                        <label htmlFor={`${prefix}-term`}>Term
+                          <input id={`${prefix}-term`} name={`${prefix}-term`} value={entry.term} required onChange={(event) => update({ term: event.target.value })} />
+                        </label>
+                        <label htmlFor={`${prefix}-definition`}>Definition
+                          <input id={`${prefix}-definition`} name={`${prefix}-definition`} value={entry.definition} required
+                            onChange={(event) => update({ definition: event.target.value })} />
+                        </label>
+                      </div>
+                      <button type="button" aria-label={`Remove term ${index + 1}`}
+                        onClick={() => { changed(); setGlossary(glossary.filter((item) => item.key !== entry.key)); }}>Remove term</button>
+                    </fieldset>
+                  );
+                })}
+                <button type="button" onClick={() => {
+                  changed();
+                  setGlossary([...glossary, { key: nextKey(), term: "", definition: "" }]);
+                }}>Add term</button>
+              </section>
             </section>
             <section className="pilot-submit" aria-labelledby="pilot-confirm-title">
               <div className={styles.stepHeading}>
@@ -556,6 +570,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
                   <h3 id="pilot-confirm-title" tabIndex={-1}>Confirm &amp; queue</h3>
                   <p className="pilot-hint">
                     {claims.length} {claims.length === 1 ? "claim" : "claims"} · {excerpts.length} {excerpts.length === 1 ? "excerpt" : "excerpts"}
+                    {" · "}{drawings.length} {drawings.length === 1 ? "drawing" : "drawings"}
                   </p>
                 </div>
               </div>

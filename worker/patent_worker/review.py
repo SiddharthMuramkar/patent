@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable
 
-from .draft import JsonObject, slot_plan
+from .draft import JsonObject, drawing_registry, slot_plan
 
 
 def _words(text: str) -> str:
@@ -130,4 +130,5 @@ def review_report(intake: JsonObject, outline: list[JsonObject] | None,
 
     outcome = "blocked" if any(item["severity"] == "block" for item in findings) else "structural_pass"
     return {"outcome": outcome, "title": intake["title"], "claims": claims, "sources": sources, "sections": sections,
-            "trace": trace, "findings": findings, "questions": questions}
+            "trace": trace, "findings": findings, "questions": questions,
+            **({"drawings": list(drawing_registry(intake))} if intake.get("drawings") else {})}

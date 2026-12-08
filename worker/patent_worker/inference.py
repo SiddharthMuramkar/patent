@@ -65,7 +65,9 @@ _SLOT = (
     "technical paragraphs with applicable element and evidence source IDs, or targeted questions "
     "keyed to element IDs if evidence is missing. Continuity is not independent evidence. "
     "For Summary and Abstract, derive only from the accepted description; preserve its links. "
-    "Use paragraph_refs only for supplied paragraph IDs."
+    "Use paragraph_refs only for supplied paragraph IDs. Use figure_ids for references to "
+    "supplied figures only, and only when relevant. Never type figure labels or IDs into prose. "
+    "Use an empty figure_ids array when there are no relevant figures."
 )
 _RETRY = " The last output was invalid. Re-check the requested schema, IDs, and constraints."
 
@@ -108,7 +110,8 @@ def _sources(sources: tuple[JsonObject, ...]) -> list[JsonObject]:
 
 def _paragraphs(paragraphs: tuple[JsonObject, ...]) -> list[JsonObject]:
     return [
-        {key: paragraph[key] for key in ("id", "text", "elementIds", "sourceIds")}
+        {**{key: paragraph[key] for key in ("id", "text", "elementIds", "sourceIds")},
+         "figureIds": paragraph.get("figureIds", [])}
         for paragraph in paragraphs
     ]
 
@@ -219,6 +222,7 @@ class OpenRouterDraftAdapter:
             "element_ids": context.element_ids, "source_ids": context.source_ids,
             "claims": _claims(context.claims), "sources": _sources(context.sources), "glossary": context.glossary,
             "continuity": _paragraphs(context.continuity), "description": _paragraphs(context.description),
+            "drawings": [{key: drawing[key] for key in ("id", "label", "description")} for drawing in context.drawings],
         }, retry)
 
     def _generate[T: ModelOutput](self, result: type[T], instructions: str,

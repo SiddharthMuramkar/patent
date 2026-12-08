@@ -14,7 +14,9 @@ const findingText: Record<string, string> = {
   unknown_element: "The response used an element not confirmed for this slot.",
   unknown_source: "The response used a source not approved for this slot.",
   missing_links: "The paragraph is missing the required element or source links.",
-  raw_reference: "The response used a raw reference instead of a linked paragraph ID.",
+  raw_reference: "The response spelled out a reference instead of using a linked paragraph or drawing ID.",
+  invalid_figure_reference: "The response referred to a drawing not available to this section.",
+  invalid_frozen_drawings: "Frozen drawing files could not be rendered. No file was saved for this revision.",
   invalid_paragraph_reference: "The response referred to an unavailable paragraph.",
   missing_outline: "The outline is missing.",
   missing_slot: "This required slot does not have accepted prose.",
@@ -69,6 +71,7 @@ export function RevisionReview({ report, evidenceUrl }: { report: DraftReport; e
   const trace = report.trace.find(({ elementId }) => elementId === active?.elementId) ?? report.trace[0];
   const paragraph = trace?.paragraphs.find(({ paragraphId }) => paragraphId === active?.paragraphId) ?? trace?.paragraphs[0];
   const sources = new Map(report.sources.map((source) => [source.id, source]));
+  const drawings = new Map(report.drawings?.map((drawing) => [drawing.id, drawing]));
   const claim = report.claims.find(({ id }) => id === trace?.claimId);
   const element = claim?.elements.find(({ id }) => id === trace?.elementId);
   const highlighted = new Set(trace?.paragraphs.map(({ paragraphId }) => paragraphId));
@@ -198,6 +201,14 @@ export function RevisionReview({ report, evidenceUrl }: { report: DraftReport; e
                   tabIndex={-1} data-highlighted={highlighted.has(item.id)} data-selected={paragraph?.paragraphId === item.id}>
                   <code>{item.id}</code>
                   <p className={styles.verbatim}>{item.text}</p>
+                  {item.figureIds?.length ? (
+                    <p className={styles.recordMeta}>Drawings: {item.figureIds.map((id, index) => {
+                      const drawing = drawings.get(id);
+                      return <span key={id}>{index > 0 ? ", " : ""}{drawing
+                        ? <a href={`#drawing-${encodeURIComponent(id)}`}>{drawing.label}</a>
+                        : <code>{id}</code>}</span>;
+                    })}</p>
+                  ) : null}
                   {item.paragraphRefs.length > 0 && (
                     <p className={styles.recordMeta}>References: {item.paragraphRefs.map((id, index) => (
                       <span key={id}>{index > 0 ? ", " : ""}<a href={`#paragraph-${encodeURIComponent(id)}`}>{id}</a></span>
@@ -207,6 +218,21 @@ export function RevisionReview({ report, evidenceUrl }: { report: DraftReport; e
               ))}
             </section>
           ))}
+          {report.drawings?.length ? (
+            <section className={styles.documentSection} aria-labelledby="supplied-drawings">
+              <h4 id="supplied-drawings">Supplied drawings</h4>
+              <p className={styles.helper}>The approved files are included in this revision’s DOCX when export is available.</p>
+              <ol className={styles.figureList}>
+                {report.drawings.map((drawing) => (
+                  <li key={drawing.id} id={`drawing-${drawing.id}`} tabIndex={-1}>
+                    <p className={styles.eyebrow}>Figure register / {drawing.id}</p>
+                    <h5>{drawing.label}</h5>
+                    <p className={styles.verbatim}>{drawing.description}</p>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
           <section className={styles.documentSection} aria-labelledby="verbatim-claims">
             <h4 id="verbatim-claims">Verbatim claims</h4>
             {report.claims.map((item) => (
