@@ -1,6 +1,12 @@
 # Release Patent Studio on shipped-it.dev
 
-Release only with [hosted acceptance #21](https://github.com/SiddharthMuramkar/patent/issues/21). A protected Vercel preview is for design QA; it is not the signed-in release. Use separate Staging WorkOS, Neon, and Render services, with only synthetic material. The OpenRouter smoke requires both actual route approval and per-project synthetic opt-in; deploying does not grant either.
+Release the **private workspace** only with [hosted acceptance #21](https://github.com/SiddharthMuramkar/patent/issues/21). A protected Vercel preview is for design QA; it is not the signed-in release. Use separate Staging WorkOS, Neon, and Render services, with only synthetic material. The OpenRouter smoke requires both actual route approval and per-project synthetic opt-in; deploying does not grant either.
+
+## Public site only
+
+The public overview can be deployed and the apex/www reassigned independently. Until the workspace clears #21, keep the existing pilot origin and WorkOS allowlist unchanged. On the custom domain the overview shows pilot status; sign-in, callbacks and private APIs stay closed. Confirm Diversified works at its surviving canonical origin and preserve all DNS records.
+
+If the custom domain is already assigned when #21 clears, skip reassignment. Set `PATENT_STUDIO_CANONICAL_ORIGIN=https://shipped-it.dev` along with the matching WorkOS application origin only for the approved workspace release.
 
 ## Cutover
 
