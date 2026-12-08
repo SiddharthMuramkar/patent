@@ -40,6 +40,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ j
       </header>
       {canSignIn && <p><a href={jobId ? `/sign-in?job=${jobId}` : "/sign-in"}>Sign in with WorkOS</a></p>}
       {problem && <p>{problem}</p>}
+      {isOwner && <nav aria-label="Pilot workspace"><a href="/public-references">Public references</a></nav>}
       {isOwner && config && <Pilot projectId={config.projectId} initialJobId={jobId} />}
     </main>
   );

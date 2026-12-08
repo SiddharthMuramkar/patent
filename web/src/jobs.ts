@@ -49,6 +49,23 @@ export function makeJobOperations(
         return reply({ error: accessErrors[503] }, 503);
       }
     },
+    async resume(request: Request, projectId: string, jobId: string): Promise<Response> {
+      const denied = await check(projectId);
+      if (denied) return denied;
+      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Resume from the pilot site." }, 403);
+      if (!jobIdPattern.test(jobId)) return reply({ error: accessErrors[404] }, 404);
+      try {
+        const store = getStore();
+        const job = await store.resume(projectId, jobId);
+        if (job) return reply(job, 200);
+        return await store.status(projectId, jobId)
+          ? reply({ error: "Only a paused revision can be resumed." }, 409)
+          : reply({ error: accessErrors[404] }, 404);
+      } catch {
+        process.stderr.write("web.job_resume_failed\n");
+        return reply({ error: accessErrors[503] }, 503);
+      }
+    },
     async review(projectId: string, jobId: string): Promise<Response> {
       const denied = await check(projectId);
       if (denied) return denied;

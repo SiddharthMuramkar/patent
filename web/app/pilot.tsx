@@ -25,6 +25,7 @@ const statusText = {
   succeeded: "Complete — the draft is ready for review.",
   blocked: "Blocked — see the revision findings.",
   failed: "Failed — the worker did not finish this revision.",
+  paused: "Paused — resume on the same revision when ready.",
 } satisfies Record<Job["status"], string>;
 
 function isPending(job: Job) {
@@ -152,6 +153,8 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
   const [jobId, setJobId] = useState(initialJobId);
   const [job, setJob] = useState<Job | null>(null);
   const [statusError, setStatusError] = useState("");
+  const [resumePending, setResumePending] = useState(false);
+  const [resumeError, setResumeError] = useState<{ jobId: string; message: string } | null>(null);
   const [review, setReview] = useState<DraftReview | null>(null);
   const [reviewError, setReviewError] = useState<string>();
   const issueBox = useRef<HTMLDivElement>(null);
@@ -222,6 +225,37 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
     void readReview();
     return () => controller.abort();
   }, [endpoint, jobId, terminal]);
+
+  async function resume(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (resumePending || trackedJob?.status !== "paused") return;
+    const { jobId } = trackedJob;
+    const action = event.currentTarget.action;
+    setResumePending(true);
+    setResumeError(null);
+    try {
+      const response = await fetch(action, {
+        method: "POST",
+        headers: { accept: "application/json" },
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const message = response.status === 409
+          ? "This revision is no longer paused. Reload the tracking link to check."
+          : "Could not resume this revision. Try again.";
+        setResumeError({ jobId, message });
+        return;
+      }
+      const resumed: Job = await response.json();
+      setJob((current) => current?.jobId === resumed.jobId ? resumed : current);
+      setReview((current) => current?.jobId === resumed.jobId ? null : current);
+      setReviewError((current) => current === resumed.jobId ? undefined : current);
+    } catch {
+      setResumeError({ jobId, message: "Could not resume this revision. Try again." });
+    } finally {
+      setResumePending(false);
+    }
+  }
 
   function changed() {
     setAttested(false);
@@ -310,8 +344,17 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
           <div className="pilot-job-meta">
             <span>Revision <code>{trackedJob.revisionId}</code></span>
             <span>Stage <code>{trackedJob.stage}</code></span>
+            {trackedJob.errorCode && <span>Code <code>{trackedJob.errorCode}</code></span>}
             <a href={`?job=${encodeURIComponent(trackedJob.jobId)}`}>Open tracking link</a>
           </div>
+        )}
+        {trackedJob?.status === "paused" && (
+          <form action={`${endpoint}/${encodeURIComponent(trackedJob.jobId)}/resume`} method="post"
+            aria-label="Resume paused revision" onSubmit={resume}>
+            <p>Accepted sections carry over. To change the intake, submit a new revision below.</p>
+            <button type="submit" disabled={resumePending}>{resumePending ? "Resuming…" : "Resume revision"}</button>
+            <p className="pilot-error" role="status">{resumeError?.jobId === trackedJob.jobId ? resumeError.message : null}</p>
+          </form>
         )}
       </section>
       {terminal && trackedReview && <RevisionExports projectId={projectId} review={trackedReview} />}

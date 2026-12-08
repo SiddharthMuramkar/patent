@@ -6,13 +6,14 @@ import type { DraftReview } from "./draft-review";
 export type Job = {
   jobId: string;
   revisionId: string;
-  status: "queued" | "running" | "succeeded" | "blocked" | "failed";
+  status: "queued" | "running" | "paused" | "succeeded" | "blocked" | "failed";
   stage: string;
   errorCode: string | null;
 };
 
 export type JobStore = {
   submit(projectId: string, intake: Intake): Promise<Job>;
+  resume(projectId: string, jobId: string): Promise<Job | null>;
   status(projectId: string, jobId: string): Promise<Job | null>;
   review(projectId: string, jobId: string): Promise<DraftReview | null>;
   download(projectId: string, revisionId: string): Promise<Buffer | null>;
@@ -69,6 +70,14 @@ export function makePostgresJobStore(pool: Pool): JobStore {
         client.release(discard);
       }
     },
+    async resume(projectId, jobId) {
+      const result = await pool.query<Job>(
+        `SELECT job_id AS "jobId", revision_id AS "revisionId", status, stage, error_code AS "errorCode"
+           FROM patent.resume_paused_job($1, $2)`,
+        [projectId, jobId],
+      );
+      return result.rows[0] ?? null;
+    },
     async status(projectId, jobId) {
       const result = await pool.query<Job>(
         `SELECT ${jobColumns}
@@ -90,7 +99,7 @@ export function makePostgresJobStore(pool: Pool): JobStore {
     },
     async review(projectId, jobId) {
       const result = await pool.query<DraftReview>(
-        `SELECT ${jobColumns}, d.report,
+        `SELECT ${jobColumns}, CASE WHEN j.status NOT IN ('queued', 'running') THEN d.report END AS report,
                 jsonb_build_object(
                   'current', j.status = 'succeeded' AND EXISTS (
                     SELECT 1 FROM patent.docx_exports a WHERE a.revision_id = r.id
@@ -114,9 +123,9 @@ export function makePostgresJobStore(pool: Pool): JobStore {
   };
 }
 
-let store: JobStore | undefined;
-export function getJobStore(): JobStore {
-  if (store) return store;
+let webPool: Pool | undefined;
+export function getWebDatabasePool(): Pool {
+  if (webPool) return webPool;
   const url = new URL(process.env.PATENT_WEB_DATABASE_URL ?? "");
   if (url.protocol !== "postgresql:" || url.username !== "patent_web" || !url.password ||
       !url.hostname.endsWith(".neon.tech") || !url.hostname.includes("-pooler.") ||
@@ -135,6 +144,11 @@ export function getJobStore(): JobStore {
     idleTimeoutMillis: 20_000,
   });
   pool.on("error", () => process.stderr.write("web.database_idle_connection_failed\n"));
-  store = makePostgresJobStore(pool);
-  return store;
+  webPool = pool;
+  return pool;
+}
+
+let store: JobStore | undefined;
+export function getJobStore(): JobStore {
+  return store ??= makePostgresJobStore(getWebDatabasePool());
 }

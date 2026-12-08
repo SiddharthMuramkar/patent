@@ -22,6 +22,16 @@ The app only accepts an explicitly synthetic classification and owner attestatio
 
 The review operation is `GET /api/projects/:projectId/jobs/:jobId/review`, with the same owner and project checks as status. The worker drafts Background and ordered Detailed Description slots before deriving Summary and Abstract. It does not send to a provider. A blocked revision retains valid paragraphs, questions and findings; copy-only claim sources never qualify as technical evidence. Use the trace to read approved excerpts at their source locators and judge support yourself.
 
+## Recovery and idle queue load
+
+Upgrade with workers stopped, applying `015_recovery.sql` before deploying the new worker and web app. It converts only prior `scripted_adapter_failed` jobs to paused without requeuing them. Leases last 60 seconds and renew at each fenced drafting step; do not hold a transaction open across an adapter call. A replacement skips committed slots; only uncommitted work can repeat. A stale worker cannot publish a checkpoint or final state. Keep adapter calls below the lease duration.
+
+The owner can use **Resume revision** (same-origin `POST /api/projects/:projectId/jobs/:jobId/resume`) on the paused job. An adapter failure records a fixed code and pauses instead of retrying in a loop. Invalid output is retried at most once for the affected slot before it blocks; missing evidence or inventor answers also block. Resume never changes the intake or IDs; submit changed intake as a new revision.
+
+Keep one worker for this pilot. Empty polls back off from 1 second up to `PATENT_WORKER_IDLE_MAX_SECONDS` (default 900 seconds; range 1–3600), resetting when work is found. The worker disconnects before sleeping. A job arriving after a long idle can wait up to 15 minutes at the default; for an attended smoke, restart the worker to poll immediately or temporarily use a 10-second cap. Do not leave fast polling on after the smoke. [Neon Free](https://neon.com/faqs) suspends after five idle minutes and includes 100 CU-hours per project per month. At 0.25 CU and only one probe every 15 minutes, steady idle probing uses roughly 60 CU-hours per 30 days, before app or other activity. Watch actual compute use on Neon; additional workers or app traffic affect it.
+
+Render logs `worker.queue_poll` with the window's total queue probes, empty results, claimed jobs, failures, and next poll interval; no intake or provider data is recorded in those metrics. Compare the idle rate and Neon compute dashboard after the attended smoke.
+
 ## Private DOCX and offline replay
 
 `GET /api/projects/:projectId/revisions/:revisionId/docx` rechecks owner and project access and returns only that revision's successful export. Files are editable, marked **Draft — for review, not for filing**, and limited to 4 MiB of final DOCX bytes. The job review labels prior successful files separately; a blocked revision never serves one as its own. Edits in Word do not update the accepted draft.

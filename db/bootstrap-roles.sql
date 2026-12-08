@@ -1,6 +1,8 @@
 -- Run once per isolated environment with a role administrator.
 -- Set unique passwords through your secret handling workflow; do not embed them here.
 BEGIN;
+-- Serialize concurrent bootstrap callers on the same setup database.
+SELECT pg_advisory_xact_lock(74129, 1);
 DO $roles$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'patent_schema') THEN
