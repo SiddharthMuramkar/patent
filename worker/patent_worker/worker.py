@@ -8,10 +8,11 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from .draft import (
-    DraftAdapter, InvalidDraft, JsonObject, ScriptedAdapter, accepted_block, accepted_outline,
+    DraftAdapter, InvalidDraft, JsonObject, accepted_block, accepted_outline,
     outline_context, slot_context, slot_plan,
 )
 from .docx_export import ExportBlocked, render_docx
+from .inference import InferencePaused, configured_adapter
 from .review import review_report
 
 log = logging.getLogger("patent_worker")
@@ -51,7 +52,7 @@ def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None, 
                updated_at = clock_timestamp()
           FROM candidate
          WHERE j.id = candidate.id
-        RETURNING j.id, j.revision_id, j.lease_token
+        RETURNING j.id, j.revision_id, j.lease_token, j.inference_started
         """,
         (lease_seconds,),
     ).fetchone()
@@ -66,7 +67,8 @@ def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None, 
 
     log.info("worker.job_running job=%s", job["id"])
     try:
-        draft_job(conn, job, revision, adapter if adapter is not None else ScriptedAdapter(), lease_seconds=lease_seconds)
+        selected = adapter if adapter is not None else configured_adapter(conn, job)
+        draft_job(conn, job, revision, selected, lease_seconds=lease_seconds)
     except LeaseLost:
         log.warning("worker.job_lease_lost job=%s", job["id"])
     return True
@@ -131,6 +133,8 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                 last_error = "malformed_outline" if stage == "outline" else "malformed_block"
             except InvalidDraft as error:
                 last_error = str(error)
+            except InferencePaused as error:
+                raise DraftFailed(stage, str(error), paused=True) from None
             except Exception:
                 # Outage/adapter failure is not invalid output: don't retry it here.
                 raise DraftFailed(stage, "scripted_adapter_failed", paused=True) from None
