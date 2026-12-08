@@ -22,14 +22,16 @@ class LeaseLost(Exception):
 
 
 class DraftFailed(Exception):
-    def __init__(self, stage: str, code: str, *, blocked: bool = True):
+    def __init__(self, stage: str, code: str, *, blocked: bool = True, paused: bool = False):
         self.stage = stage
         self.code = code
-        self.blocked = blocked
+        self.status = "paused" if paused else "blocked" if blocked else "failed"
 
 
-def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None) -> bool:
+def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None, *, lease_seconds: int = 60) -> bool:
     """Claim one background job. Persist only accepted output and fixed diagnostic codes."""
+    if not conn.autocommit or lease_seconds < 1:
+        raise ValueError("worker_requires_autocommit_and_positive_lease")
     # Claim (and publish "running") in one short autocommit statement.
     job = conn.execute(
         """
@@ -42,13 +44,15 @@ def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None) 
              LIMIT 1
         )
         UPDATE patent.jobs j
-           SET status = 'running', stage = 'outline', error_code = NULL,
-               lease_token = gen_random_uuid(), lease_until = clock_timestamp() + interval '1 minute',
+           SET status = 'running', stage = CASE WHEN j.stage = 'queued' THEN 'outline' ELSE j.stage END,
+               error_code = NULL, lease_token = gen_random_uuid(),
+               lease_until = clock_timestamp() + make_interval(secs => %s),
                updated_at = clock_timestamp()
           FROM candidate
          WHERE j.id = candidate.id
         RETURNING j.id, j.revision_id, j.lease_token
-        """
+        """,
+        (lease_seconds,),
     ).fetchone()
     if job is None:
         return False
@@ -61,13 +65,14 @@ def run_once(conn: Connection[JsonObject], adapter: DraftAdapter | None = None) 
 
     log.info("worker.job_running job=%s", job["id"])
     try:
-        draft_job(conn, job, revision, adapter if adapter is not None else ScriptedAdapter())
+        draft_job(conn, job, revision, adapter if adapter is not None else ScriptedAdapter(), lease_seconds=lease_seconds)
     except LeaseLost:
         log.warning("worker.job_lease_lost job=%s", job["id"])
     return True
 
 
-def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObject, adapter: DraftAdapter) -> None:
+def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObject,
+              adapter: DraftAdapter, *, lease_seconds: int) -> None:
     saved = conn.execute(
         "SELECT outline, blocks, attempts FROM patent.drafts WHERE job_id = %s", (job["id"],),
     ).fetchone()
@@ -85,10 +90,12 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                 UPDATE patent.jobs
                    SET status = %s, stage = %s, error_code = %s, updated_at = clock_timestamp(),
                        lease_token = CASE WHEN %s = 'running' THEN lease_token ELSE NULL END,
-                       lease_until = CASE WHEN %s = 'running' THEN lease_until ELSE NULL END
-                 WHERE id = %s AND lease_token = %s AND lease_until > clock_timestamp()
+                       lease_until = CASE WHEN %s = 'running'
+                           THEN clock_timestamp() + make_interval(secs => %s) ELSE NULL END
+                 WHERE id = %s AND status = 'running' AND lease_token = %s
+                   AND lease_until > clock_timestamp()
                 """,
-                (status, stage, code, status, status, job["id"], job["lease_token"]),
+                (status, stage, code, status, status, lease_seconds, job["id"], job["lease_token"]),
             ).rowcount
             if current != 1:
                 raise LeaseLost
@@ -119,7 +126,7 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
                 last_error = str(error)
             except Exception:
                 # Outage/adapter failure is not invalid output: don't retry it here.
-                raise DraftFailed(stage, "scripted_adapter_failed", blocked=False) from None
+                raise DraftFailed(stage, "scripted_adapter_failed", paused=True) from None
             else:
                 attempts[stage] = {"count": count, "lastInvalid": None}
                 return result
@@ -159,11 +166,7 @@ def draft_job(conn: Connection[JsonObject], job: JsonObject, revision: JsonObjec
     report = review_report(intake, outline, blocks, None if failure is None else {
         "code": failure.code, "severity": "block", "slotId": failure.stage,
     })
-    status = (
-        "failed" if failure and not failure.blocked else
-        "blocked" if report["outcome"] == "blocked" else
-        "succeeded"
-    )
+    status = failure.status if failure else "blocked" if report["outcome"] == "blocked" else "succeeded"
     code = failure.code if failure else None
     publish(failure.stage if failure else "review", report=report, status=status, code=code)
     log.info("worker.job_finished job=%s status=%s code=%s", job["id"], status, code)

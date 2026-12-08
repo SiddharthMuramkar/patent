@@ -22,6 +22,12 @@ const newRequest = (input: unknown = fixture) =>
     body: JSON.stringify(input),
   });
 
+const resumeRequest = (jobId: string, from = origin) =>
+  new Request(`${origin}/api/projects/${projectId}/jobs/${jobId}/resume`, {
+    method: "POST",
+    headers: { origin: from },
+  });
+
 test("direct job requests require a verified owner with access to that project", async () => {
   for (const [identity, project, expected] of [
     [null, projectId, 401],
@@ -37,6 +43,8 @@ test("direct job requests require a verified owner with access to that project",
     assert.equal(submit.headers.get("cache-control"), "private, no-store");
     assert.equal((await operations.status(project, "aabb0099-aabb-4999-9999-999999999999")).status, expected);
     assert.equal((await operations.review(project, "aabb0099-aabb-4999-9999-999999999999")).status, expected);
+    const jobId = "aabb0099-aabb-4999-9999-999999999999";
+    assert.equal((await operations.resume(resumeRequest(jobId), project, jobId)).status, expected);
   }
 });
 
@@ -123,6 +131,16 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   await schema.query(migrate);
   await schema.query(await readFile(new URL("../../db/migrations/002_grounded_drafts.sql", import.meta.url), "utf8"));
   const operations = makeJobOperations(config, async () => owner, () => makePostgresJobStore(web));
+  // Seed the status the old worker wrote before applying the forward migration.
+  const legacy = await (await operations.submit(newRequest({ ...fixture, title: "Legacy adapter failure" }), projectId)).json() as Job;
+  await schema.query(
+    "UPDATE patent.jobs SET status = 'failed', stage = 'details-02', error_code = 'scripted_adapter_failed' WHERE id = $1",
+    [legacy.jobId],
+  );
+  await schema.query(await readFile(new URL("../../db/migrations/015_recovery.sql", import.meta.url), "utf8"));
+  assert.deepEqual(await (await operations.status(projectId, legacy.jobId)).json(), {
+    ...legacy, status: "paused", stage: "details-02", errorCode: "scripted_adapter_failed",
+  });
 
   // The Vercel/Next API sees these operations; only the identity adapter is substituted.
   const jobs = await Promise.all(Array.from({ length: 4 }, () => operations.submit(newRequest(), projectId)));
@@ -134,8 +152,8 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   assert.equal((await operations.status(projectId, randomUUID())).status, 404);
 
   const startScript = (scenario: string) => {
-    const child = spawn("uv", ["run", "--locked", "--directory", "../worker", "python", "-c", `
-import os, time
+    const child = spawn("uv", ["run", "--locked", "--directory", "../worker", "python", "-u", "-c", `
+import logging, os, sys, time
 from psycopg import connect
 from psycopg.rows import dict_row
 from patent_worker.draft import ScriptedAdapter
@@ -148,11 +166,9 @@ class Script(ScriptedAdapter):
         assert context.claims[0]["text"] == "1. A toy with a striped ramp."
         if scenario == "delayed-pass":
             time.sleep(0.9)
-        if scenario == "exception":
-            raise RuntimeError("private-content-canary")
+        print(f"send:outline:{int(retry)}")
         result = super().outline(context, retry=retry)
         if scenario == "bad-outline":
-            print(f"send:outline:{int(retry)}")
             result["topics"][0]["source_ids"] = ["UNAPPROVED"]
         if scenario == "valid-reference":
             result["topics"][1]["source_ids"].append("S1")
@@ -163,6 +179,12 @@ class Script(ScriptedAdapter):
         result = super().slot(context, retry=retry)
         if context.slot_id != "details-02":
             return result
+        if scenario in ("kill", "stale"):
+            print(f"awaiting-release:{os.getpid()}")
+            sys.stdin.readline()
+            result["paragraphs"][0]["text"] = "Stale response must never be published."
+        if scenario == "exception":
+            raise RuntimeError("private-content-canary")
         if scenario == "wrong-slot":
             result["slot_id"] = "claims"
         if scenario == "malformed":
@@ -185,8 +207,10 @@ class Script(ScriptedAdapter):
             result["paragraphs"][0]["paragraph_refs"] = ["details-01-p01"]
         return result
 
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
-    if not run_once(conn, Script()):
+    options = {"lease_seconds": 2} if scenario in ("kill", "stale") else {}
+    if not run_once(conn, Script(), **options):
         raise SystemExit(1)
 `], {
       env: {
@@ -194,7 +218,7 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
         PATENT_TEST_WORKER_DATABASE_URL: dsn("patent_worker"),
         PATENT_TEST_SCRIPT: scenario,
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
     const logs: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => logs.push(chunk));
@@ -244,10 +268,125 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
   const secondRun = startScript("exception");
   assert.equal((await secondRun.exit)[0], 0, Buffer.concat(secondRun.logs).toString());
   const failed = await (await operations.status(projectId, second.jobId)).json();
-  assert.equal(failed.status, "failed");
+  assert.equal(failed.status, "paused");
   assert.equal(failed.errorCode, "scripted_adapter_failed");
+  assert.equal(failed.stage, "details-02");
+  assert.deepEqual(Buffer.concat(secondRun.logs).toString().match(/^send:.+$/gm),
+    ["send:outline:0", "send:background:0", "send:details-01:0", "send:details-02:0"]);
+  const pauseReview = await (await operations.review(projectId, second.jobId)).json() as DraftReview;
+  const before = pauseReview.report?.sections.find((section) => section.slotId === "details-01")?.paragraphs;
+  assert.ok(before?.length);
+  assert.equal((await operations.submit(newRequest(changed), projectId)).status, 200);
+  assert.equal((await (await operations.status(projectId, second.jobId)).json()).status, "paused");
+
+  const guest = makeJobOperations(config, async () => ({ ...owner, email: "guest@example.test" }), () => makePostgresJobStore(web));
+  assert.equal((await guest.resume(resumeRequest(second.jobId), projectId, second.jobId)).status, 403);
+  assert.equal((await operations.resume(resumeRequest(second.jobId, "https://elsewhere.example.test"), projectId, second.jobId)).status, 403);
+  assert.equal((await operations.resume(resumeRequest(second.jobId), "other-project", second.jobId)).status, 404);
+  assert.equal((await operations.resume(resumeRequest(second.jobId), projectId, "bad-job-id")).status, 404);
+  const missing = randomUUID();
+  assert.equal((await operations.resume(resumeRequest(missing), projectId, missing)).status, 404);
+  assert.equal((await operations.resume(resumeRequest(first.jobId), projectId, first.jobId)).status, 409);
+  const resumed = await Promise.all(Array.from({ length: 2 }, () =>
+    operations.resume(resumeRequest(second.jobId), projectId, second.jobId),
+  ));
+  assert.deepEqual(resumed.map((result) => result.status).sort(), [200, 409]);
+  const resumedResponse = resumed.find((result) => result.status === 200)!;
+  assert.equal(resumedResponse.headers.get("cache-control"), "private, no-store");
+  const requeued = await resumedResponse.json() as Job;
+  assert.equal(requeued.jobId, second.jobId);
+  assert.equal(requeued.revisionId, second.revisionId);
+  assert.equal(requeued.status, "queued");
+  assert.equal(requeued.errorCode, null);
+  assert.equal((await (await operations.review(projectId, second.jobId)).json() as DraftReview).report, null);
+  const continued = startScript("continue");
+  assert.equal((await continued.exit)[0], 0, Buffer.concat(continued.logs).toString());
+  assert.deepEqual(Buffer.concat(continued.logs).toString().match(/^send:.+$/gm),
+    ["send:details-02:0", "send:summary:0", "send:abstract:0"]);
+  const after = await (await operations.review(projectId, second.jobId)).json() as DraftReview;
+  assert.equal(after.status, "succeeded");
+  assert.equal(after.revisionId, second.revisionId);
+  assert.deepEqual(after.report?.sections.find((section) => section.slotId === "details-01")?.paragraphs, before);
   assert.doesNotMatch(Buffer.concat(secondRun.logs).toString(), /moon tray|striped ramp|owner@example|private-content-canary/i);
   assert.equal((await (await operations.status(projectId, first.jobId)).json()).status, "succeeded");
+  for (const scenario of ["kill", "stale"]) {
+    await t.test(scenario === "kill"
+      ? "SIGKILL after a committed slot; expiry skips the accepted outline and slots"
+      : "a still-live worker cannot publish its uncommitted output after losing the lease", async (test) => {
+      const response = await operations.submit(newRequest({ ...fixture, title: `Synthetic recovery: ${scenario}` }), projectId);
+      assert.equal(response.status, 200);
+      const submitted = await response.json() as Job;
+      const original = startScript(scenario);
+      test.after(async () => {
+        original.child.stdin.end();
+        await original.exit;
+      });
+      let workerPid: number | undefined;
+      for (let i = 0; i < 80 && original.child.exitCode === null; i++) {
+        const marker = Buffer.concat(original.logs).toString().match(/^awaiting-release:(\d+)$/m);
+        if (marker) { workerPid = Number(marker[1]); break; }
+        await delay(50);
+      }
+      const originalLog = Buffer.concat(original.logs).toString();
+      assert.ok(workerPid, originalLog);
+      assert.deepEqual(originalLog.match(/^send:.+$/gm),
+        ["send:outline:0", "send:background:0", "send:details-01:0", "send:details-02:0"]);
+      const pending = await (await operations.status(projectId, submitted.jobId)).json() as Job;
+      assert.equal(pending.status, "running");
+      assert.equal(pending.stage, "details-02");
+      if (scenario === "kill") {
+        process.kill(workerPid, "SIGKILL");
+        assert.notEqual((await original.exit)[0], 0);
+      }
+
+      await delay(2_100); // real lease expiry; no mutation of the queue by the test
+      const replacement = startScript("continue");
+      assert.equal((await replacement.exit)[0], 0, Buffer.concat(replacement.logs).toString());
+      assert.deepEqual(Buffer.concat(replacement.logs).toString().match(/^send:.+$/gm),
+        ["send:details-02:0", "send:summary:0", "send:abstract:0"]);
+      const beforeLateResponse = await (await operations.review(projectId, submitted.jobId)).json() as DraftReview;
+      assert.equal(beforeLateResponse.status, "succeeded");
+      assert.equal(beforeLateResponse.revisionId, submitted.revisionId);
+      for (const slotId of ["details-01", "details-02"]) {
+        assert.equal(beforeLateResponse.report?.sections.find((s) => s.slotId === slotId)?.paragraphs[0]?.id, `${slotId}-p01`);
+      }
+
+      if (scenario === "stale") {
+        original.child.stdin.end();
+        assert.equal((await original.exit)[0], 0, Buffer.concat(original.logs).toString());
+        assert.match(Buffer.concat(original.logs).toString(), /worker\.job_lease_lost/);
+        assert.doesNotMatch(Buffer.concat(original.logs).toString(), /send:(summary|abstract)/);
+        const afterLateResponse = await (await operations.review(projectId, submitted.jobId)).json() as DraftReview;
+        assert.deepEqual(afterLateResponse, beforeLateResponse);
+      }
+    });
+  }
+
+  await t.test("the worker backs off real empty queue polls and reports their counts", async (test) => {
+    const poller = spawn("uv", ["run", "--locked", "--directory", "../worker", "python", "-u", "-c", `
+import logging, os
+from patent_worker.__main__ import poll_queue
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+poll_queue({"conninfo": os.environ["PATENT_TEST_WORKER_DATABASE_URL"]}, max_idle_seconds=2)
+`], {
+      env: { ...process.env, PATENT_TEST_WORKER_DATABASE_URL: dsn("patent_worker") },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const exit = once(poller, "close");
+    test.after(async () => {
+      poller.kill("SIGTERM");
+      await exit;
+    });
+    let logs = "";
+    poller.stderr.setEncoding("utf8").on("data", (chunk: string) => { logs += chunk; });
+    for (let i = 0; i < 80; i++) {
+      if (poller.exitCode !== null || logs.includes("next_poll_seconds=2")) break;
+      await delay(50);
+    }
+    assert.match(logs, /worker\.queue_poll .*polls=1 idle=1 claimed=0 failures=0 next_poll_seconds=1/);
+    assert.match(logs, /worker\.queue_poll .*polls=1 idle=1 claimed=0 failures=0 next_poll_seconds=2/);
+  });
+
   async function reviewScenario(scenario: string, input = fixture) {
     const submitted = await operations.submit(newRequest({ ...input, title: `Synthetic case: ${scenario}` }), projectId);
     assert.equal(submitted.status, 200);
@@ -285,7 +424,7 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
       assert.doesNotMatch(JSON.stringify(report), /private-content-canary/);
       assert.doesNotMatch(logs, /private-content-canary|striped ramp|Imaginary notebook/);
       assert.deepEqual(logs.match(/^send:.+$/gm), [
-        "send:background:0", "send:details-01:0", "send:details-02:0", "send:details-02:1",
+        "send:outline:0", "send:background:0", "send:details-01:0", "send:details-02:0", "send:details-02:1",
       ]);
     }
   });
@@ -302,7 +441,7 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
     const { job, logs } = await reviewScenario("retry");
     assert.equal(job.status, "succeeded");
     assert.deepEqual(logs.match(/^send:.+$/gm), [
-      "send:background:0", "send:details-01:0", "send:details-02:0", "send:details-02:1",
+      "send:outline:0", "send:background:0", "send:details-01:0", "send:details-02:0", "send:details-02:1",
       "send:summary:0", "send:abstract:0",
     ]);
     const { report } = await reviewScenario("valid-reference");

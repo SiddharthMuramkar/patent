@@ -6,13 +6,14 @@ import type { DraftReview } from "./draft-review";
 export type Job = {
   jobId: string;
   revisionId: string;
-  status: "queued" | "running" | "succeeded" | "blocked" | "failed";
+  status: "queued" | "running" | "paused" | "succeeded" | "blocked" | "failed";
   stage: string;
   errorCode: string | null;
 };
 
 export type JobStore = {
   submit(projectId: string, intake: Intake): Promise<Job>;
+  resume(projectId: string, jobId: string): Promise<Job | null>;
   status(projectId: string, jobId: string): Promise<Job | null>;
   review(projectId: string, jobId: string): Promise<DraftReview | null>;
 };
@@ -68,6 +69,14 @@ export function makePostgresJobStore(pool: Pool): JobStore {
         client.release(discard);
       }
     },
+    async resume(projectId, jobId) {
+      const result = await pool.query<Job>(
+        `SELECT job_id AS "jobId", revision_id AS "revisionId", status, stage, error_code AS "errorCode"
+           FROM patent.resume_paused_job($1, $2)`,
+        [projectId, jobId],
+      );
+      return result.rows[0] ?? null;
+    },
     async status(projectId, jobId) {
       const result = await pool.query<Job>(
         `SELECT ${jobColumns}
@@ -79,7 +88,7 @@ export function makePostgresJobStore(pool: Pool): JobStore {
     },
     async review(projectId, jobId) {
       const result = await pool.query<DraftReview>(
-        `SELECT ${jobColumns}, d.report
+        `SELECT ${jobColumns}, CASE WHEN j.status NOT IN ('queued', 'running') THEN d.report END AS report
            FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
            LEFT JOIN patent.drafts d ON d.job_id = j.id
           WHERE r.project_id = $1 AND j.id = $2`,
