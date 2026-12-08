@@ -1,6 +1,6 @@
-# Patent drafting pilot
+# Patent Studio
 
-Private, invite-only workflow for **fictional examples only**. The app freezes and queues intake, drafts with a local script, and shows revision-specific findings, questions and evidence links. A structural pass is not a judgment of technical support or legal sufficiency. No external inference or DOCX in this slice.
+Invite-only drafting workspace for **fictional examples only**, with a separate public overview. The app freezes an intake revision, queues drafting, and shows findings, questions, and evidence links. Eligible revisions get a private, editable DOCX for human review. A structural pass is not a judgment of technical support or legal sufficiency.
 
 ## Run locally
 
@@ -16,3 +16,5 @@ PATENT_TEST_ADMIN_DATABASE_URL=postgresql://postgres@127.0.0.1:55437/postgres \
 lockf -k /tmp/heavy.lock npm --prefix web run check
 lockf -k /tmp/heavy.lock npm --prefix web run build
 ```
+
+See the [Studio release and domain cutover](docs/studio-release.md).

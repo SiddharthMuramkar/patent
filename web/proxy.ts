@@ -1,12 +1,22 @@
 import { authkitProxy } from "@workos-inc/authkit-nextjs";
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
+import { studioPageRedirect } from "./src/studio-paths";
 import { getWorkosConfig } from "./src/workos-config";
 
-export const config = { matcher: ["/", "/public-references", "/sign-out"] };
+export const config = { matcher: ["/", "/workspace", "/public-references", "/sign-in", "/sign-out"] };
 
 export async function proxy(request: NextRequest, event: NextFetchEvent) {
   const settings = getWorkosConfig();
-  if (!settings) return NextResponse.next();
+  if (request.method === "GET" || request.method === "HEAD") {
+    const destination = studioPageRedirect(new URL(request.url), settings?.origin);
+    if (destination) return NextResponse.redirect(destination, {
+      status: 307,
+      headers: { "cache-control": "private, no-store" },
+    });
+  }
+  if (!settings || request.nextUrl.pathname === "/" || request.nextUrl.pathname === "/sign-in") {
+    return NextResponse.next();
+  }
   try {
     return await authkitProxy({ redirectUri: settings.redirectUri })(request, event);
   } catch {

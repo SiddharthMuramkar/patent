@@ -1,3 +1,7 @@
+"use client";
+
+import { useState } from "react";
+import styles from "./pilot.module.css";
 import type { DraftReport } from "../src/draft-review";
 
 const findingText: Record<string, string> = {
@@ -35,88 +39,148 @@ const sectionState = {
 };
 
 export function RevisionReview({ report }: { report: DraftReport }) {
+  const [choice, setChoice] = useState<{ elementId: string; paragraphId?: string } | null>(null);
+  const trace = report.trace.find(({ elementId }) => elementId === choice?.elementId) ?? report.trace[0];
+  const paragraph = trace?.paragraphs.find(({ paragraphId }) => paragraphId === choice?.paragraphId) ?? trace?.paragraphs[0];
+  const sources = new Map(report.sources.map((source) => [source.id, source]));
+  const claim = report.claims.find(({ id }) => id === trace?.claimId);
+  const element = claim?.elements.find(({ id }) => id === trace?.elementId);
+  const highlighted = new Set(trace?.paragraphs.map(({ paragraphId }) => paragraphId));
+  const blocked = report.outcome === "blocked";
+  const findings = [...report.findings].sort((a, b) => Number(b.severity === "block") - Number(a.severity === "block"));
+
   return (
-    <section className="pilot-progress pilot-review" aria-labelledby="pilot-review-title">
-      <h2 id="pilot-review-title">Draft review</h2>
-      <p><strong>{report.title}</strong></p>
-      <p>
-        <strong>{report.outcome === "structural_pass" ? "Structural checks passed." : "Draft blocked."}</strong>
-        {" "}Check the excerpts against the draft yourself. Matching links do not prove technical support or legal sufficiency.
-      </p>
+    <section className={styles.review} aria-labelledby="pilot-review-title">
+      <header className={styles.reportHead}>
+        <div>
+          <p className={styles.eyebrow}>02 / Review desk</p>
+          <h2 id="pilot-review-title">{report.title}</h2>
+        </div>
+        <span className={styles.statusStamp} data-tone={blocked ? "blocked" : "success"}>
+          {blocked ? "Draft blocked" : "Structural checks passed"}
+        </span>
+      </header>
+      <p className={styles.reviewNote}>Read the excerpts beside the draft. A match links the evidence; it does not establish technical support or legal sufficiency.</p>
 
-      <h3>Findings</h3>
-      {report.findings.length ? (
-        <ul>{report.findings.map((finding, index) => (
-          <li key={index}>
-            <strong>{finding.severity === "block" ? "Blocking" : "Warning"}: </strong>
-            {findingText[finding.code] ?? "Review this finding."}
-            {finding.slotId && <> Slot: <code>{finding.slotId}</code>.</>}
-            {finding.elementId && <> Element: <code>{finding.elementId}</code>.</>}
-            {finding.paragraphId && <> <a href={`#paragraph-${finding.paragraphId}`}>{finding.paragraphId}</a>.</>}
-          </li>
-        ))}</ul>
-      ) : <p>No structural findings.</p>}
+      <section className={styles.findings} aria-labelledby="findings-title" data-blocked={blocked}>
+        <div>
+          <p className={styles.eyebrow}>Review notes</p>
+          <h3 id="findings-title">Findings</h3>
+        </div>
+        {findings.length ? (
+          <ul className={styles.findingList}>{findings.map((finding, index) => (
+            <li key={index}>
+              <p><strong>{finding.severity === "block" ? "Blocking" : "Warning"}: </strong>
+                {findingText[finding.code] ?? "Review this finding."}</p>
+              <p className={styles.recordMeta}>
+                {finding.slotId && <>Slot <code>{finding.slotId}</code> </>}
+                {finding.elementId && <>Element <code>{finding.elementId}</code> </>}
+                {finding.paragraphId && <a href={`#paragraph-${encodeURIComponent(finding.paragraphId)}`}>{finding.paragraphId}</a>}
+              </p>
+            </li>
+          ))}</ul>
+        ) : <p>No structural findings.</p>}
+        <h4>Inventor questions</h4>
+        {report.questions.length ? (
+          <ul className={styles.findingList}>{report.questions.map((question) => (
+            <li key={question.id}>
+              <p>{question.text}</p>
+              <p className={styles.recordMeta}><code>{question.elementId}</code> / <code>{question.slotId}</code></p>
+            </li>
+          ))}</ul>
+        ) : <p>No inventor questions.</p>}
+      </section>
 
-      <h3>Inventor questions</h3>
-      {report.questions.length ? (
-        <ul>{report.questions.map((question) => (
-          <li key={question.id}><code>{question.elementId}</code> in <code>{question.slotId}</code>: {question.text}</li>
-        ))}</ul>
-      ) : <p>No inventor questions.</p>}
-
-      <h3>Element → paragraph → source</h3>
-      <ul>{report.trace.map(({ claimId, elementId, paragraphs }) => (
-        <li key={elementId}>
-          <a href={`#claim-${encodeURIComponent(claimId)}`}>{claimId}</a> / <strong>{elementId}</strong>
-          {paragraphs.length ? (
-            <ul>{paragraphs.map(({ paragraphId, sourceIds, hasTechnicalSource }) => (
-              <li key={paragraphId}>
-                <a href={`#paragraph-${paragraphId}`}>{paragraphId}</a>
-                {!hasTechnicalSource && <> — no qualifying evidence</>}
-                <ul>{sourceIds.map((id) => {
-                  const source = report.sources.find((entry) => entry.id === id);
-                  return <li key={id}><a href={`#source-${encodeURIComponent(id)}`}>{id} — {source?.locator}</a></li>;
-                })}</ul>
+      <div className={styles.reviewGrid}>
+        <section className={styles.inspector} aria-labelledby="trail-title">
+          <p className={styles.eyebrow}>Evidence trail</p>
+          <h3 id="trail-title">Element → paragraph → source</h3>
+          <p className={styles.helper}>Select a claim element to see where and how the draft is supported.</p>
+          {report.trace.length > 0 && <ul className={styles.elementList} aria-label="Claim elements">
+            {report.trace.map((entry) => (
+              <li key={entry.elementId}>
+                <button type="button" aria-pressed={trace?.elementId === entry.elementId} aria-controls="evidence-detail"
+                  onClick={() => setChoice({ elementId: entry.elementId })}>
+                  <code>{entry.elementId}</code>
+                  <span>{entry.paragraphs.length} {entry.paragraphs.length === 1 ? "paragraph" : "paragraphs"}</span>
+                </button>
               </li>
-            ))}</ul>
-          ) : <p>No accepted Detailed Description paragraph.</p>}
-        </li>
-      ))}</ul>
+            ))}
+          </ul>}
 
-      <h3>Drafting order</h3>
-      {report.sections.map((section) => (
-        <section key={section.slotId} aria-labelledby={`slot-${section.slotId}`}>
-          <h4 id={`slot-${section.slotId}`}>{section.kind === "details" ? "Detailed Description: " : ""}{section.heading}</h4>
-          <p className="pilot-hint"><code>{section.slotId}</code> · {sectionState[section.state]}</p>
-          {section.paragraphs.map((paragraph) => (
-            <div key={paragraph.id} id={`paragraph-${paragraph.id}`}>
-              <p className="pilot-span"><code>{paragraph.id}</code> — {paragraph.text}</p>
-              {paragraph.paragraphRefs.length > 0 && (
-                <p>References: {paragraph.paragraphRefs.map((id, index) => (
-                  <span key={id}>{index > 0 ? ", " : ""}<a href={`#paragraph-${id}`}>{id}</a></span>
-                ))}</p>
-              )}
-            </div>
+          {trace ? <div id="evidence-detail" role="region" aria-label="Selected evidence" className={styles.evidenceDetail}>
+            <p className={styles.eyebrow}>01 / Claim element</p>
+            {element && <p className={styles.verbatim}>{element.text}</p>}
+            <a href={`#claim-${encodeURIComponent(trace.claimId)}`}>Read claim {claim?.number ?? trace.claimId}</a>
+            <p className={styles.eyebrow}>02 / Draft passage</p>
+            {paragraph ? <>
+              <div className={styles.paragraphs} aria-label="Linked paragraphs" role="group">
+                {trace.paragraphs.map((entry) => (
+                  <button key={entry.paragraphId} type="button" aria-pressed={paragraph.paragraphId === entry.paragraphId}
+                    onClick={() => setChoice({ elementId: trace.elementId, paragraphId: entry.paragraphId })}>
+                    {entry.paragraphId}
+                  </button>
+                ))}
+              </div>
+              <a href={`#paragraph-${encodeURIComponent(paragraph.paragraphId)}`}>Go to selected draft paragraph</a>
+              <p className={styles.eyebrow}>03 / Approved source</p>
+              {!paragraph.hasTechnicalSource && <p className={styles.warningText}>No qualifying technical evidence.</p>}
+              {paragraph.sourceIds.length ? paragraph.sourceIds.map((id) => {
+                const source = sources.get(id);
+                return source ? <blockquote key={id} className={styles.evidenceQuote}>
+                  <p><code>{id}</code> · {source.locator}</p>
+                  <p className={styles.verbatim}>{source.text}</p>
+                </blockquote> : <p key={id}>Source <code>{id}</code> is unavailable.</p>;
+              }) : <p>No approved excerpts were linked.</p>}
+            </> : <p>No accepted Detailed Description paragraph.</p>}
+          </div> : <p>No claim elements to trace in this revision.</p>}
+        </section>
+
+        <article className={styles.document} aria-labelledby="draft-text-title">
+          <header className={styles.documentHeader}>
+            <p className={styles.eyebrow}>Patent specification · Review copy</p>
+            <h3 id="draft-text-title">Draft text</h3>
+            <p className={styles.helper}>Draft — for review, not for filing.</p>
+          </header>
+          {report.sections.map((section) => (
+            <section className={styles.documentSection} key={section.slotId} aria-labelledby={`slot-${section.slotId}`}>
+              <p className={styles.recordMeta}><code>{section.slotId}</code> · {sectionState[section.state]}</p>
+              <h4 id={`slot-${section.slotId}`}>{section.kind === "details" ? "Detailed Description: " : ""}{section.heading}</h4>
+              {section.paragraphs.map((item) => (
+                <div className={styles.documentParagraph} key={item.id} id={`paragraph-${item.id}`}
+                  tabIndex={-1} data-highlighted={highlighted.has(item.id)} data-selected={paragraph?.paragraphId === item.id}>
+                  <code>{item.id}</code>
+                  <p className={styles.verbatim}>{item.text}</p>
+                  {item.paragraphRefs.length > 0 && (
+                    <p className={styles.recordMeta}>References: {item.paragraphRefs.map((id, index) => (
+                      <span key={id}>{index > 0 ? ", " : ""}<a href={`#paragraph-${encodeURIComponent(id)}`}>{id}</a></span>
+                    ))}</p>
+                  )}
+                </div>
+              ))}
+            </section>
           ))}
-        </section>
-      ))}
-
-      <h3>Verbatim claims</h3>
-      {report.claims.map((claim) => (
-        <section key={claim.id} aria-labelledby={`claim-${claim.id}`}>
-          <h4 id={`claim-${claim.id}`}>Claim {claim.number} · <code>{claim.id}</code></h4>
-          <p className="pilot-span">{claim.text}</p>
-        </section>
-      ))}
-
-      <h3>Approved excerpts</h3>
-      {report.sources.map((source) => (
-        <section key={source.id} aria-labelledby={`source-${source.id}`}>
-          <h4 id={`source-${source.id}`}><code>{source.id}</code> · {source.locator}</h4>
-          <p className="pilot-span">{source.text}</p>
-          {source.claimTextOnly && <p className="pilot-hint">This excerpt reproduces claim text and does not qualify as separate evidence.</p>}
-        </section>
-      ))}
+          <section className={styles.documentSection} aria-labelledby="verbatim-claims">
+            <h4 id="verbatim-claims">Verbatim claims</h4>
+            {report.claims.map((item) => (
+              <section className={styles.documentParagraph} key={item.id} aria-labelledby={`claim-${item.id}`}>
+                <h5 id={`claim-${item.id}`} tabIndex={-1}>Claim {item.number} · <code>{item.id}</code></h5>
+                <p className={styles.verbatim}>{item.text}</p>
+              </section>
+            ))}
+          </section>
+          <section className={styles.documentSection} aria-labelledby="approved-excerpts">
+            <h4 id="approved-excerpts">Approved excerpts</h4>
+            {report.sources.map((source) => (
+              <section className={styles.documentParagraph} key={source.id} aria-labelledby={`source-${source.id}`}>
+                <h5 id={`source-${source.id}`} tabIndex={-1}><code>{source.id}</code> · {source.locator}</h5>
+                <p className={styles.verbatim}>{source.text}</p>
+                {source.claimTextOnly && <p className={styles.helper}>This excerpt reproduces claim text and does not qualify as separate evidence.</p>}
+              </section>
+            ))}
+          </section>
+        </article>
+      </div>
     </section>
   );
 }

@@ -1,53 +1,62 @@
 :root {
   color-scheme: light;
-  --paper: #f6f5ef;
-  --surface: #fffefa;
-  --ink: #202c27;
-  --muted: #4f6158;
-  --line: #cad2c8;
-  --control-line: #718179;
-  --accent: #135b47;
-  --focus: #235ab4;
-  --error: #8b2323;
+  --paper: #f5f2e9;
+  --surface: #fffdf7;
+  --ink: #171c1b;
+  --muted: #595b51;
+  --rule: #d8d0bf;
+  --rule-strong: #958971;
+  --brass: #785622;
+  --line: var(--rule);
+  --control-line: #867961;
+  --accent: #233b2b;
+  --focus: #155874;
+  --error: #8c2f2a;
+  --sans: var(--font-ui), Arial, sans-serif;
+  --display: var(--font-editorial), Georgia, serif;
+  --mono: var(--font-technical), ui-monospace, monospace;
   color: var(--ink);
   background: var(--paper);
-  font: 100%/1.5 system-ui, sans-serif;
+  font: 100%/1.55 var(--sans);
 }
 
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
-main {
-  max-inline-size: 52rem;
-  margin-inline: auto;
-  padding: clamp(1rem, 4vw, 3rem);
-}
-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-h1, h2, h3, p { margin-block: 0; }
-h1 { font-size: clamp(1.8rem, 5vw, 2.6rem); line-height: 1.15; letter-spacing: -.035em; }
+h1, h2, h3, h4, p { margin-block: 0; }
 h2, legend { line-height: 1.25; }
 a { color: var(--accent); text-underline-offset: .18em; }
-
-button, input, textarea { font: inherit; color: inherit; }
+code { font-family: var(--mono); }
+button, input, textarea, select { font: inherit; color: inherit; }
 button {
   border: 1px solid var(--control-line);
-  border-radius: .45rem;
+  border-radius: .44rem;
   background: var(--surface);
-  padding: .5rem .85rem;
+  padding: .52rem .85rem;
   min-block-size: 2.75rem;
   cursor: pointer;
 }
-button:not(:disabled):hover { border-color: var(--accent); background: #eff8f4; }
-button:disabled { cursor: wait; opacity: .75; }
-:where(a, button, input, textarea, [tabindex]):focus-visible {
+button:not(:disabled):hover { border-color: var(--ink); background: #eeeadf; }
+button:disabled { cursor: not-allowed; opacity: .68; }
+:where(a, button, input, textarea, select, [tabindex]):focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
+[hidden] { display: none !important; }
+.skip-link {
+  position: absolute;
+  z-index: 20;
+  inset-block-start: .5rem;
+  inset-inline-start: .5rem;
+  padding: .55rem .85rem;
+  border: 1px solid var(--ink);
+  border-radius: .35rem;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+}
+.skip-link:not(:focus) { clip-path: inset(50%); }
+::selection { background: #e6d4ae; color: var(--ink); }
+
 .pilot-workspace { display: grid; gap: 1.25rem; margin-block-start: 1.25rem; }
 .pilot-banner, .pilot-progress {
   display: grid;
@@ -57,7 +66,7 @@ button:disabled { cursor: wait; opacity: .75; }
   padding: 1rem 1.15rem;
   background: var(--surface);
 }
-.pilot-banner { background: #faf2db; border-color: #d5c192; }
+.pilot-banner { background: #f8eed9; border-color: #dbc7a0; }
 .pilot-kicker { font-size: .8rem; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
 .pilot-progress h2 { font-size: 1.15rem; }
 .pilot-job-meta {
@@ -96,7 +105,7 @@ button:disabled { cursor: wait; opacity: .75; }
   border: 1px solid var(--line);
   border-radius: .5rem;
   padding: .85rem;
-  background: #fbfcf9;
+  background: #fbf9f2;
 }
 .pilot-element { background: var(--surface); border-style: dashed; }
 .pilot-grid {
@@ -112,7 +121,7 @@ button:disabled { cursor: wait; opacity: .75; }
 }
 .pilot-intake input:not([type="checkbox"]), .pilot-intake textarea {
   width: 100%;
-  min-block-size: 2.6rem;
+  min-block-size: 3rem;
   padding: .45rem .55rem;
   border: 1px solid var(--control-line);
   border-radius: .35rem;
@@ -139,7 +148,7 @@ button:disabled { cursor: wait; opacity: .75; }
 .pilot-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 .pilot-submit { display: grid; gap: .6rem; border-block-start: 1px solid var(--line); padding-block-start: .8rem; }
 .pilot-primary, .pilot-primary:not(:disabled):hover { border-color: var(--accent); background: var(--accent); color: white; }
-.pilot-primary:not(:disabled):hover { background: #0e4737; }
+.pilot-primary:not(:disabled):hover { background: #324137; }
 .pilot-error, .pilot-problem { color: var(--error); }
 .pilot-error:empty { display: none; }
 .pilot-problem { background: #fff3f3; border: 1px solid #e0abab; border-radius: .45rem; padding: .65rem .85rem; }
