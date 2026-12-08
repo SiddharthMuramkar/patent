@@ -96,9 +96,9 @@ _FIXED_HEADINGS = {
 }
 _RAW_REFERENCE = re.compile(
     r"\b(?:paragraphs?|paras?|pars?|fig(?:ure)?s?)\b\s*\.?\s*"
-    r"(?:nos?\.?\s*|#\s*)?[\[({]?\s*(?:[0-9]|[a-z]\b)"
+    r"(?:nos?\.?\s*|#\s*)?[\[({]?\s*(?:\d|[ivxlcdm]{2,8}\b|[a-z]\b)"
     r"|\b(?:previous|preceding|following|above|below) paragraphs?\b"
-    r"|\[\s*[0-9]{4,}\s*\]|¶|\bdetails-\d+-p\d+\b", re.IGNORECASE,
+    r"|\[\s*\d{4,}\s*\]|¶|\b(?:background|details-\d+|summary|abstract)-p\d+\b", re.IGNORECASE,
 )
 _NON_INLINE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 

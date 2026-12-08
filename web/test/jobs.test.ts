@@ -171,6 +171,14 @@ class Script(ScriptedAdapter):
             result["paragraphs"][0]["source_ids"] = ["C2"]
         if scenario == "raw-reference":
             result["paragraphs"][0]["text"] = "As described in paragraph(1), the felt lines the tray."
+        if scenario == "raw-background-id":
+            result["paragraphs"][0]["text"] = "See background-p01."
+        if scenario == "raw-summary-id":
+            result["paragraphs"][0]["text"] = "See summary-p01."
+        if scenario == "raw-abstract-id":
+            result["paragraphs"][0]["text"] = "See abstract-p99."
+        if scenario == "raw-roman-reference":
+            result["paragraphs"][0]["text"] = "See paragraph IV."
         if scenario == "invalid-reference":
             result["paragraphs"][0]["paragraph_refs"] = ["details-01-p99"]
         if scenario == "valid-reference":
@@ -260,6 +268,10 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
       ["malformed", "malformed_block"],
       ["bad-source", "unknown_source"],
       ["raw-reference", "raw_reference"],
+      ["raw-background-id", "raw_reference"],
+      ["raw-summary-id", "raw_reference"],
+      ["raw-abstract-id", "raw_reference"],
+      ["raw-roman-reference", "raw_reference"],
       ["invalid-reference", "invalid_paragraph_reference"],
     ] as const) {
       const { job, report, logs } = await reviewScenario(scenario);
@@ -325,6 +337,15 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], autocommit=True, row
     assert.equal(claimOnly.trace[1]?.paragraphs[0]?.hasTechnicalSource, false);
     assert.ok(claimOnly.findings.some((finding) =>
       finding.code === "element_without_technical_evidence" && finding.elementId === "C2.E1"));
+    for (const [scenario, excerpt] of [
+      ["verbatim-claim-fragment", "with a felt stop"],
+      ["concatenated-verbatim-claims", fixture.claims.map((claim) => claim.text).join("\n")],
+    ]) {
+      const copied = await linked(scenario, excerpt);
+      assert.equal(copied.outcome, "blocked");
+      assert.equal(copied.sources[1]?.claimTextOnly, true);
+      assert.equal(copied.trace[1]?.paragraphs[0]?.hasTechnicalSource, false);
+    }
     const weak = await linked("weak-support", "The toy includes a felt stop.");
     assert.equal(weak.outcome, "structural_pass");
     assert.equal(weak.trace[1]?.paragraphs[0]?.hasTechnicalSource, true);

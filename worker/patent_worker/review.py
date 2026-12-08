@@ -1,6 +1,8 @@
 """Revision review: check trace structure, never judge legal or technical sufficiency."""
 
 import re
+from collections import defaultdict
+from collections.abc import Callable
 
 from .draft import JsonObject, slot_plan
 
@@ -9,23 +11,52 @@ def _words(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold()))
 
 
-def _copied_claims(claims: list[JsonObject]) -> set[str]:
-    return {
-        text for claim in claims for text in [
-            _words(claim["text"]),
-            _words(re.sub(r"^\s*(?:claim\s+)?\d+\s*[.):]?\s*", "", claim["text"], flags=re.I)),
-            *(_words(element["text"]) for element in claim["elements"]),
-        ] if text
-    }
+def _claim_text_check(claims: list[JsonObject]) -> Callable[[str], bool]:
+    fragments: set[str] = set()
+    whole_claims: dict[str, set[str]] = defaultdict(set)
+    for claim in claims:
+        body = _words(re.sub(r"^\s*(?:claim\s+)?\d+\s*[.):]?\s*", "", claim["text"], flags=re.I))
+        for text in {_words(claim["text"]), body, f"claim {claim['number']} {body}".rstrip()} - {""}:
+            whole_claims[text.split(maxsplit=1)[0]].add(f"{text} ")
+            fragments.add(f" {text} ")
+        fragments.update(f" {_words(element['text'])} " for element in claim["elements"])
+
+    def is_claim_text(text: str) -> bool:
+        words = _words(text)
+        if not words:
+            return False
+        padded = f" {words} "
+        if any(padded in fragment for fragment in fragments):
+            return True
+        # Several whole claims pasted together are still only claim text.
+        # Match whole claims at word boundaries, not arbitrary individual words:
+        # a paraphrase or added wording still requires the owner's review.
+        pasted = padded[1:]
+        pending = [0]
+        visited = {0}
+        while pending:
+            start = pending.pop()
+            first_word = pasted[start:pasted.index(" ", start)]
+            for claim in whole_claims.get(first_word, ()):
+                if pasted.startswith(claim, start):
+                    end = start + len(claim)
+                    if end == len(pasted):
+                        return True
+                    if end not in visited:
+                        visited.add(end)
+                        pending.append(end)
+        return False
+
+    return is_claim_text
 
 
 def review_report(intake: JsonObject, outline: list[JsonObject] | None,
                   blocks: dict[str, JsonObject], failure: JsonObject | None = None) -> JsonObject:
     claims = intake["claims"]
-    copied = _copied_claims(claims)
+    is_claim_text = _claim_text_check(claims)
     sources = [{
         "id": source["id"], "locator": source["locator"], "text": source["text"],
-        "claimTextOnly": _words(source["text"]) in copied,
+        "claimTextOnly": is_claim_text(source["text"]),
     } for source in intake["excerpts"] if source["approved"]]
     technical_sources = {source["id"] for source in sources if not source["claimTextOnly"]}
     findings: list[JsonObject] = []
