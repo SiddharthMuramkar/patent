@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
+import type { EvidenceCommand, EvidenceFollowUp } from "./evidence-followup";
 import type { Intake } from "./intake";
 import type { DraftReview } from "./draft-review";
 
@@ -12,6 +13,8 @@ export type Job = {
 };
 
 export type JobStore = {
+  evidence(projectId: string, jobId: string): Promise<EvidenceFollowUp[] | null>;
+  changeEvidence(projectId: string, jobId: string, command: EvidenceCommand): Promise<{ status: number; body: Job | null }>;
   submit(projectId: string, intake: Intake, drawingFiles?: Buffer[]): Promise<Job>;
   resume(projectId: string, jobId: string): Promise<Job | null>;
   status(projectId: string, jobId: string): Promise<Job | null>;
@@ -31,6 +34,19 @@ const jobColumns = `j.id AS "jobId", j.revision_id AS "revisionId", j.status, j.
 
 export function makePostgresJobStore(pool: Pool): JobStore {
   return {
+    async evidence(projectId, jobId) {
+      const result = await pool.query<{ items: EvidenceFollowUp[] | null }>(
+        "SELECT patent.read_evidence_followups($1, $2) AS items", [projectId, jobId],
+      );
+      return result.rows[0]?.items ?? null;
+    },
+    async changeEvidence(projectId, jobId, command) {
+      const result = await pool.query<{ status: number; body: Job | null }>(
+        `SELECT result_status AS status, result_body AS body FROM patent.change_evidence_followup($1, $2, $3, $4)`,
+        [projectId, jobId, JSON.stringify(command), JSON.stringify(revisionVersions)],
+      );
+      return result.rows[0] ?? { status: 503, body: null };
+    },
     async submit(projectId, intake, drawingFiles = []) {
       const frozenVersions = drawingFiles.length ? {
         ...revisionVersions, intake: "synthetic-intake-v2", renderer: "review-docx-v2",

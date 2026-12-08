@@ -277,13 +277,16 @@ class ScriptedAdapter:
         for claim in context.claims:
             for element in claim["elements"]:
                 terms = _terms(element["text"])
-                scores = [(len(terms & _terms(source["text"])), source["id"]) for source in context.sources]
+                answers = [source["id"] for source in context.sources
+                           if source.get("answerTo", {}).get("elementId") == element["id"]]
+                scores = [(len(terms & _terms(source["text"])), source["id"])
+                          for source in context.sources if not source.get("answerTo")]
                 best = max((score for score, _ in scores), default=0)
                 matches = [source_id for score, source_id in scores if best > 0 and score == best]
                 topics.append({
                     "name": f"Technical topic {len(topics) + 1}",
                     "element_ids": [element["id"]],
-                    "source_ids": matches if len(matches) == 1 else [],
+                    "source_ids": answers[-1:] or (matches if len(matches) == 1 else []),
                 })
         return {"topics": topics}
 

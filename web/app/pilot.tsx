@@ -368,7 +368,10 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
         )}
       </section>
       {terminal && trackedReview && <RevisionExports projectId={projectId} review={trackedReview} />}
-      {terminal && trackedReview?.report && <RevisionReview report={trackedReview.report} />}
+      {terminal && trackedReview?.report && (
+        <RevisionReview key={trackedReview.jobId} report={trackedReview.report}
+          evidenceUrl={trackedReview.status === "paused" ? undefined : `${endpoint}/${encodeURIComponent(trackedReview.jobId)}/evidence`} />
+      )}
       {terminal && !trackedReview && (
         <p role="status">
           {reviewError === jobId ? "Could not load the review. Reload the tracking link to try again." : "Loading draft review…"}
