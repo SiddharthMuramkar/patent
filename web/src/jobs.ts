@@ -115,6 +115,28 @@ export function makeJobOperations(
         return reply({ error: accessErrors[503] }, 503);
       }
     },
+    async download(projectId: string, revisionId: string): Promise<Response> {
+      const denied = await check(projectId);
+      if (denied) return denied;
+      const notFound = () => reply({ error: "No DOCX is available for this revision." }, 404);
+      if (!jobIdPattern.test(revisionId)) return notFound();
+      try {
+        const bytes = await getStore().download(projectId, revisionId);
+        if (!bytes) return notFound();
+        return new Response(new Uint8Array(bytes), {
+          headers: {
+            "cache-control": "private, no-store",
+            "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "content-disposition": `attachment; filename="draft-review-${revisionId}.docx"`,
+            "content-length": String(bytes.length),
+            "x-content-type-options": "nosniff",
+          },
+        });
+      } catch {
+        process.stderr.write("web.docx_download_failed\n");
+        return reply({ error: accessErrors[503] }, 503);
+      }
+    },
     async status(projectId: string, jobId: string): Promise<Response> {
       const denied = await check(projectId);
       if (denied) return denied;

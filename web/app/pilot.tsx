@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import example from "../fixtures/synthetic-intake.json";
 import { RevisionReview } from "./revision-review";
+import { RevisionExports } from "./revision-exports";
 import type { DraftReview } from "../src/draft-review";
 import type { Job } from "../src/database";
 import type { Intake, IntakeIssue } from "../src/intake";
@@ -356,6 +357,7 @@ export function Pilot({ projectId, initialJobId }: { projectId: string; initialJ
           </form>
         )}
       </section>
+      {terminal && trackedReview && <RevisionExports projectId={projectId} review={trackedReview} />}
       {terminal && trackedReview?.report && (
         <RevisionReview key={trackedReview.jobId} report={trackedReview.report}
           evidenceUrl={trackedReview.status === "paused" ? undefined : `${endpoint}/${encodeURIComponent(trackedReview.jobId)}/evidence`} />

@@ -22,6 +22,10 @@ const findingText: Record<string, string> = {
   glossary_spelling: "Review this apparent difference from the glossary.",
   scripted_adapter_failed: "The scripted worker did not finish this slot.",
   unsupported_scripted_input: "This revision uses an unsupported drafting version.",
+  docx_too_large: "This DOCX exceeds 4 MiB. No file was saved for this revision.",
+  invalid_docx_text: "Some text cannot be represented in DOCX without changing it. Compare the source before submitting a correction.",
+  docx_render_failed: "The DOCX could not be created. No file was saved for this revision.",
+  unsupported_docx_version: "This revision uses a DOCX renderer or profile that is no longer available.",
 };
 
 const sectionState = {
