@@ -355,7 +355,7 @@ class Script(ScriptedAdapter):
         if scenario == "bare-drawing-label":
             result["paragraphs"][0]["text"] = "Sketch A illustrates how felt lines the tray."
         if scenario == "ordinary-label-prose":
-            result["paragraphs"][0]["text"] = "The tray edge keeps rolling pieces from spilling."
+            result["paragraphs"][0]["text"] = "The tray edge shows wear from repeated contact with rolling pieces."
         if scenario == "dangling-figure":
             result["paragraphs"][0]["figure_ids"] = ["NOT_SUPPLIED"]
         if scenario == "wrong-slot":

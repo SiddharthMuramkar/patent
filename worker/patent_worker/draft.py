@@ -128,7 +128,7 @@ def _inline(text: str, drawings: tuple[JsonObject, ...] = (), *, strict_labels: 
             # Ordinary labels such as "tray edge" only count in drawing-reference phrasing.
             if len(supplied_label.split()) > 1 and re.search(r"\d|\b[A-Z]\b", supplied_label):
                 raw_label += rf"|{bounded}"
-            raw_label += rf"|{bounded}\s+(?:illustrates|depicts|shows|presents)\b"
+            raw_label += rf"|{bounded}\s+(?:illustrates|depicts)\b"
         if re.search(rf"{raw_id}|{raw_label}", text, re.I):
             raise InvalidDraft("raw_reference")
 
