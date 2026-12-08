@@ -36,7 +36,7 @@ class Paragraph(ModelOutput):
     element_ids: ParagraphLinks
     source_ids: ParagraphLinks
     paragraph_refs: ParagraphLinks
-    figure_ids: ParagraphLinks = Field(default_factory=list)
+    figure_ids: ParagraphLinks
 
 
 class Question(ModelOutput):
@@ -107,12 +107,18 @@ _RAW_REFERENCE = re.compile(
 _NON_INLINE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 
-def _inline(text: str) -> None:
+def _inline(text: str, drawings: tuple[JsonObject, ...] = ()) -> None:
     if (not text.strip() or _NON_INLINE.search(text) or text.lstrip().startswith("#")
             or text.strip().rstrip(":").casefold() in _FIXED_HEADINGS):
         raise InvalidDraft("malformed_content")
     if _RAW_REFERENCE.search(text):
         raise InvalidDraft("raw_reference")
+    for drawing in drawings:
+        raw_id = rf"(?<!\w){re.escape(drawing['id'])}(?!\w)"
+        label = re.escape(drawing["label"].strip())
+        raw_label = rf"\b(?:see|(?:shown|presented|depicted|illustrated) in)\s+(?:the\s+)?{label}(?!\w)"
+        if re.search(rf"{raw_id}|{raw_label}", text, re.I):
+            raise InvalidDraft("raw_reference")
 
 
 def _links(ids: list[str], allowed: set[str], *, code: str) -> None:
@@ -144,7 +150,7 @@ def accepted_outline(raw: object, context: OutlineContext) -> list[JsonObject]:
     element_ids = _element_ids(context.claims)
     source_ids = {source["id"] for source in context.sources}
     for topic in outline.topics:
-        _inline(topic.name)
+        _inline(topic.name, context.drawings)
         if not topic.element_ids:
             raise InvalidDraft("empty_topic")
         _links(topic.element_ids, element_ids, code="unknown_element")
@@ -227,10 +233,7 @@ def accepted_block(raw: object, context: SlotContext, *, registry: tuple[JsonObj
     for i, paragraph in enumerate(block.paragraphs, 1):
         paragraph_id = f"{context.slot_id}-p{i:02}"
         try:
-            _inline(paragraph.text)
-            if any(re.search(rf"(?<!\w){re.escape(drawing['id'])}(?!\w)", paragraph.text, re.I)
-                   for drawing in registry):
-                raise InvalidDraft("raw_reference")
+            _inline(paragraph.text, registry)
             _links(paragraph.figure_ids, figure_ids, code="invalid_figure_reference")
         except InvalidDraft as error:
             raise InvalidDraft(str(error), paragraph_id=paragraph_id) from None
@@ -254,7 +257,7 @@ def accepted_block(raw: object, context: SlotContext, *, registry: tuple[JsonObj
         })
     questions = []
     for i, question in enumerate(block.questions, 1):
-        _inline(question.text)
+        _inline(question.text, registry)
         if question.element_id not in element_ids:
             raise InvalidDraft("unknown_element")
         questions.append({"id": f"{context.slot_id}-q{i:02}", "slotId": context.slot_id,
@@ -304,7 +307,7 @@ class ScriptedAdapter:
                 "text": "This review describes the fictional subject in the supplied notes."
                 if context.kind == "background" else " ".join(excerpt["text"].split()),
                 "element_ids": list(context.element_ids) if context.kind == "details" else [],
-                "source_ids": [excerpt["id"]], "paragraph_refs": [],
+                "source_ids": [excerpt["id"]], "paragraph_refs": [], "figure_ids": [],
             }]}
         return {"slot_id": context.slot_id, "paragraphs": [], "questions": [
             {"element_id": element_id, "text": "What component implements this element, and how does it work?"}

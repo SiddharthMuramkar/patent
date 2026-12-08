@@ -139,6 +139,39 @@ test("requires approval, unambiguous drawing labels, and complete raster files",
   }
 });
 
+test("accepts a real drawing under the raw cap even when its JSON wire body exceeds 2 MiB", async () => {
+  const drawingBytes = spawnSync("python3", ["-c", `
+import random, struct, sys, zlib
+def chunk(key, contents):
+    return struct.pack(">I", len(contents)) + key + contents + struct.pack(">I", zlib.crc32(key + contents))
+rng = random.Random(17)
+image = b"".join(bytes([0]) + rng.randbytes(2400) for _ in range(800))
+sys.stdout.buffer.write(bytes.fromhex("89504e470d0a1a0a") +
+    chunk(b"IHDR", struct.pack(">IIBBBBB", 800, 800, 8, 2, 0, 0, 0)) +
+    chunk(b"IDAT", zlib.compress(image)) + chunk(b"IEND", b""))
+`], { maxBuffer: 3 * 1024 * 1024 });
+  assert.equal(drawingBytes.status, 0, drawingBytes.stderr.toString());
+  const input = { ...fixture, drawings: [{ ...suppliedDrawings[0], data: drawingBytes.stdout.toString("base64") }] };
+  assert.ok(drawingBytes.stdout.length < 2 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) > 2 * 1024 * 1024);
+  const response = await makeJobOperations(config, async () => owner, () => ({
+    submit: async (_project, revision, files) => {
+      assert.deepEqual(files, [drawingBytes.stdout]);
+      assert.equal(revision.drawings?.[0]?.width, 800);
+      assert.equal(revision.drawings?.[0]?.height, 800);
+      assert.doesNotMatch(JSON.stringify(revision.drawings), /iVBORw0K/);
+      return { jobId: "test-job", revisionId: "test-revision", status: "queued", stage: "queued", errorCode: null };
+    },
+    evidence: async () => null,
+    changeEvidence: async () => ({ status: 404, body: null }),
+    download: async () => null,
+    review: async () => null,
+    resume: async () => null,
+    status: async () => null,
+  })).submit(newRequest(input), projectId);
+  assert.equal(response.status, 200);
+});
+
 test("cross-origin POSTs are rejected before reading any intake", async () => {
   const operations = makeJobOperations(config, async () => owner, () => {
     throw new Error("Cross-origin submit must not connect to storage.");
@@ -241,7 +274,7 @@ if scenario in ("export-at-limit", "export-too-large"):
 
 class Script(ScriptedAdapter):
     def outline(self, context, *, retry):
-        if scenario in ("drawings", "raw-figure", "raw-figure-id", "dangling-figure"):
+        if scenario in ("drawings", "raw-figure", "raw-figure-id", "raw-drawing-label", "dangling-figure"):
             assert all(set(drawing) == {"id", "label", "description"} for drawing in context.drawings)
             assert [drawing["id"] for drawing in context.drawings] == ["D9", "D2"]
         assert context.claims[0]["text"] == "1. A toy with a striped ramp."
@@ -275,6 +308,8 @@ class Script(ScriptedAdapter):
             result["paragraphs"][0]["text"] = "As shown in FIG. 2, the felt lines the tray."
         if scenario == "raw-figure-id":
             result["paragraphs"][0]["text"] = "As shown in D2, the felt lines the tray."
+        if scenario == "raw-drawing-label":
+            result["paragraphs"][0]["text"] = "As depicted in Sketch A, the felt lines the tray."
         if scenario == "dangling-figure":
             result["paragraphs"][0]["figure_ids"] = ["NOT_SUPPLIED"]
         if scenario == "wrong-slot":
@@ -880,8 +915,10 @@ with connect(os.environ["PATENT_TEST_WORKER_DATABASE_URL"], row_factory=dict_row
   });
 
   await t.test("raw and dangling drawing references are located blockers with no current DOCX", async () => {
-    for (const [scenario, code] of [["raw-figure", "raw_reference"], ["raw-figure-id", "raw_reference"], ["dangling-figure", "invalid_figure_reference"]] as const) {
-      const { job, report } = await reviewScenario(scenario, { ...fixture, drawings: suppliedDrawings });
+    for (const [scenario, code] of [["raw-figure", "raw_reference"], ["raw-figure-id", "raw_reference"], ["raw-drawing-label", "raw_reference"], ["dangling-figure", "invalid_figure_reference"]] as const) {
+      const { job, report } = await reviewScenario(scenario, { ...fixture, drawings: [
+        { ...suppliedDrawings[0], label: "Sketch A" }, suppliedDrawings[1],
+      ] });
       assert.equal(job.status, "blocked");
       assert.ok(report.findings.some((item) => item.code === code && item.severity === "block" &&
         item.slotId === "details-02" && item.paragraphId === "details-02-p01"));
