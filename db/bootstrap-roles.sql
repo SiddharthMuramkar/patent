@@ -1,0 +1,23 @@
+-- Run once per isolated environment with a role administrator.
+-- Set unique passwords through your secret handling workflow; do not embed them here.
+BEGIN;
+DO $roles$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'patent_schema') THEN
+        CREATE ROLE patent_schema LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'patent_web') THEN
+        CREATE ROLE patent_web LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'patent_worker') THEN
+        CREATE ROLE patent_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+END;
+$roles$;
+-- Needed by the schema owner for its own schema, not by either runtime role.
+DO $db$
+BEGIN
+    EXECUTE format('GRANT CREATE ON DATABASE %I TO patent_schema', current_database());
+END;
+$db$;
+COMMIT;

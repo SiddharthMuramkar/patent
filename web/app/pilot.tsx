@@ -1,0 +1,410 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import example from "../fixtures/synthetic-intake.json";
+import type { Job } from "../src/database";
+import type { Intake, IntakeIssue } from "../src/intake";
+
+type Element = Intake["claims"][number]["elements"][number] & { key: number };
+type Claim = Omit<Intake["claims"][number], "number" | "parentIds" | "elements"> & {
+  key: number;
+  number: string;
+  parentIds: string;
+  elements: Element[];
+};
+type Excerpt = Intake["excerpts"][number] & { key: number };
+type GlossaryEntry = NonNullable<Intake["glossary"]>[number] & { key: number };
+type Problem = { error: string; issues?: IntakeIssue[] };
+
+const statusText = {
+  queued: "Queued — waiting for the background worker.",
+  running: "Running — the background worker is checking this revision.",
+  succeeded: "Complete — the scripted check passed.",
+  failed: "Failed — the scripted check did not finish.",
+} satisfies Record<Job["status"], string>;
+
+function isPending(job: Job) {
+  return job.status === "queued" || job.status === "running";
+}
+
+function problemPath(path: string) {
+  return path
+    .replace(/^(claims|excerpts|glossary)\.(\d+)/, (_, list, i) =>
+      `${({ claims: "Claim", excerpts: "Excerpt", glossary: "Glossary entry" } as Record<string, string>)[list]} ${Number(i) + 1}`)
+    .replace(/\.elements\.(\d+)/, (_, i) => ` / element ${Number(i) + 1}`)
+    .replaceAll(".", " / ");
+}
+
+function ClaimEditor({ claim, index, nextKey, onEdit, onConfirm, onRemove }: {
+  claim: Claim;
+  index: number;
+  nextKey: () => number;
+  onEdit: (claim: Claim) => void;
+  onConfirm: (claim: Claim) => void;
+  onRemove: () => void;
+}) {
+  const textArea = useRef<HTMLTextAreaElement>(null);
+  const [selectionError, setSelectionError] = useState("");
+  const prefix = `claim-${claim.key}`;
+
+  function updateClaim(change: Partial<Claim>) {
+    onEdit({ ...claim, ...change, elements: claim.elements.map((element) => ({ ...element, confirmed: false })) });
+  }
+
+  function capture(existing?: Element) {
+    const area = textArea.current;
+    if (!area) return;
+    const { selectionStart: start, selectionEnd: end, value } = area;
+    const text = value.slice(start, end);
+    if (!text.trim()) {
+      setSelectionError("Highlight the exact words in the claim text first.");
+      area.focus();
+      return;
+    }
+    setSelectionError("");
+    const key = existing?.key ?? nextKey();
+    const element = { key, id: existing?.id ?? `E${key}`, start, end, text, confirmed: false };
+    onEdit({
+      ...claim,
+      elements: existing
+        ? claim.elements.map((item) => item.key === existing.key ? element : item)
+        : [...claim.elements, element],
+    });
+  }
+
+  return (
+    <fieldset className="pilot-record">
+      <legend>Claim {index + 1}</legend>
+      <div className="pilot-grid">
+        <label htmlFor={`${prefix}-number`}>Claim number
+          <input id={`${prefix}-number`} name={`${prefix}-number`} inputMode="numeric" pattern="[1-9][0-9]*" required
+            value={claim.number} onChange={(event) => updateClaim({ number: event.target.value })} />
+        </label>
+        <label htmlFor={`${prefix}-id`}>Claim ID
+          <input id={`${prefix}-id`} name={`${prefix}-id`} spellCheck={false} required value={claim.id}
+            onChange={(event) => updateClaim({ id: event.target.value })} />
+        </label>
+        <label htmlFor={`${prefix}-parents`}>Earlier parent IDs (optional)
+          <input id={`${prefix}-parents`} name={`${prefix}-parents`} spellCheck={false} value={claim.parentIds}
+            aria-describedby={`${prefix}-parents-help`} onChange={(event) => updateClaim({ parentIds: event.target.value })} />
+          <span id={`${prefix}-parents-help`} className="pilot-hint">Comma-separated. Leave blank for an independent claim.</span>
+        </label>
+      </div>
+      <label htmlFor={`${prefix}-text`}>Verbatim claim text
+        <textarea id={`${prefix}-text`} name={`${prefix}-text`} ref={textArea} required rows={3} value={claim.text}
+          aria-describedby={`${prefix}-span-help`} onChange={(event) => {
+            setSelectionError("");
+            updateClaim({ text: event.target.value });
+          }} />
+      </label>
+      <p id={`${prefix}-span-help`} className="pilot-hint">Select exact words in the claim above, then add or update an element.</p>
+      <p role="status" className="pilot-error">{selectionError}</p>
+      {claim.elements.map((element, elementIndex) => (
+        <fieldset key={element.key} className="pilot-element">
+          <legend>Element {elementIndex + 1}</legend>
+          <label htmlFor={`element-${element.key}-id`}>Element ID
+            <input id={`element-${element.key}-id`} name={`element-${element.key}-id`} required spellCheck={false}
+              value={element.id} onChange={(event) => onEdit({
+                ...claim,
+                elements: claim.elements.map((item) => item.key !== element.key ? item : {
+                  ...item, id: event.target.value, confirmed: false,
+                }),
+              })} />
+          </label>
+          <p className="pilot-span"><strong>{element.text}</strong><small>Offsets {element.start}–{element.end} (end excluded)</small></p>
+          <label className="pilot-check">
+            <input type="checkbox" name={`element-${element.key}-confirmed`} checked={element.confirmed} required
+              onChange={(event) => onConfirm({
+                ...claim,
+                elements: claim.elements.map((item) => item.key === element.key ? { ...item, confirmed: event.target.checked } : item),
+              })} />
+            Confirm this exact claim span
+          </label>
+          <div className="pilot-actions">
+            <button type="button" onClick={() => capture(element)}>Update from selection</button>
+            <button type="button" aria-label={`Remove element ${elementIndex + 1} from claim ${index + 1}`}
+              onClick={() => onEdit({ ...claim, elements: claim.elements.filter((item) => item.key !== element.key) })}>Remove element</button>
+          </div>
+        </fieldset>
+      ))}
+      <div className="pilot-actions">
+        <button type="button" onClick={() => capture()}>Add element from selection</button>
+        <button type="button" aria-label={`Remove claim ${index + 1}`} onClick={onRemove}>Remove claim</button>
+      </div>
+    </fieldset>
+  );
+}
+
+export function Pilot({ projectId, initialJobId }: { projectId: string; initialJobId?: string }) {
+  const sequence = useRef(0);
+  const nextKey = () => ++sequence.current;
+  const [title, setTitle] = useState("");
+  const [claims, setClaims] = useState<Claim[]>([]);
+  const [excerpts, setExcerpts] = useState<Excerpt[]>([]);
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
+  const [attested, setAttested] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [jobId, setJobId] = useState(initialJobId);
+  const [job, setJob] = useState<Job | null>(null);
+  const [statusError, setStatusError] = useState("");
+  const issueBox = useRef<HTMLDivElement>(null);
+  const revisionHeading = useRef<HTMLHeadingElement>(null);
+  const endpoint = `/api/projects/${encodeURIComponent(projectId)}/jobs`;
+  const trackedJob = job?.jobId === jobId ? job : null;
+  const terminal = Boolean(trackedJob && !isPending(trackedJob));
+
+  useEffect(() => {
+    if (problem) issueBox.current?.focus();
+  }, [problem]);
+
+  useEffect(() => {
+    if (!jobId || terminal) return;
+    const controller = new AbortController();
+    const statusUrl = `${endpoint}/${encodeURIComponent(jobId)}`;
+    let timeout: ReturnType<typeof setTimeout>;
+
+    async function readStatus() {
+      try {
+        const response = await fetch(statusUrl, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if ([401, 403, 404].includes(response.status)) {
+          setJob(null);
+          setStatusError(response.status === 401 ? "Sign in again to track this revision." : "This revision is not available.");
+          return;
+        }
+        if (!response.ok) throw new Error("status_unavailable");
+        const current: Job = await response.json();
+        if (controller.signal.aborted) return;
+        setStatusError("");
+        setJob(current);
+        if (isPending(current)) timeout = setTimeout(readStatus, 2000);
+      } catch {
+        if (controller.signal.aborted) return;
+        setStatusError("Could not reach the pilot. Checking again shortly.");
+        timeout = setTimeout(readStatus, 5000);
+      }
+    }
+
+    void readStatus();
+    return () => {
+      controller.abort();
+      clearTimeout(timeout);
+    };
+  }, [endpoint, jobId, terminal]);
+
+  function changed() {
+    setAttested(false);
+    setProblem(null);
+  }
+
+  function loadExample() {
+    setTitle(example.title);
+    setClaims(example.claims.map((claim) => ({
+      ...claim,
+      key: nextKey(),
+      number: String(claim.number),
+      parentIds: claim.parentIds.join(", "),
+      elements: claim.elements.map((element) => ({ ...element, key: nextKey(), confirmed: false })),
+    })));
+    setExcerpts(example.excerpts.map((excerpt) => ({ ...excerpt, key: nextKey(), approved: false })));
+    setGlossary(example.glossary.map((entry) => ({ ...entry, key: nextKey() })));
+    changed();
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    if (!claims.length || claims.some((claim) => !claim.elements.length) || !excerpts.length) {
+      setProblem({ error: "Supply a claim with at least one element per claim, and at least one approved excerpt." });
+      return;
+    }
+    const intake = {
+      dataClass: "synthetic",
+      syntheticAttestation: attested,
+      title,
+      claims: claims.map(({ key: _key, number, parentIds, elements, ...claim }) => ({
+        ...claim,
+        number: Number(number),
+        parentIds: parentIds.split(",").map((id) => id.trim()).filter(Boolean),
+        elements: elements.map(({ key: _elementKey, ...element }) => element),
+      })),
+      excerpts: excerpts.map(({ key: _key, ...excerpt }) => excerpt),
+      ...(glossary.length ? { glossary: glossary.map(({ key: _key, ...entry }) => entry) } : {}),
+    };
+    setProblem(null);
+    setPending(true);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify(intake),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        setProblem(body && typeof body.error === "string" ? body : {
+          error: response.status === 413 ? "Intake exceeds the request size limit." : "Could not queue this revision. Try again.",
+        });
+        return;
+      }
+      const current = await response.json() as Job;
+      const url = new URL(window.location.href);
+      url.search = "";
+      url.searchParams.set("job", current.jobId);
+      window.history.replaceState(null, "", url);
+      setStatusError("");
+      setJob(current);
+      setJobId(current.jobId);
+      revisionHeading.current?.focus();
+    } catch {
+      setProblem({ error: "Could not queue this revision. Try again." });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="pilot-workspace">
+      <div className="pilot-banner">
+        <span className="pilot-kicker">Synthetic data only</span>
+        <p>Use fictional examples. Never enter real claims, inventor notes, drawings, or confidential material.</p>
+      </div>
+      <section className="pilot-progress" aria-labelledby="pilot-progress-title">
+        <h2 id="pilot-progress-title" ref={revisionHeading} tabIndex={-1}>Revision status</h2>
+        <p role="status">
+          {statusError || (trackedJob ? statusText[trackedJob.status] : jobId ? "Checking this revision…" : "No revision is being tracked.")}
+        </p>
+        {trackedJob && (
+          <div className="pilot-job-meta">
+            <span>Revision <code>{trackedJob.revisionId}</code></span>
+            <a href={`?job=${encodeURIComponent(trackedJob.jobId)}`}>Open tracking link</a>
+          </div>
+        )}
+      </section>
+      <form action={endpoint} method="post" aria-labelledby="pilot-intake-title" onSubmit={submit}>
+        <fieldset className="pilot-intake" disabled={pending}>
+          <legend id="pilot-intake-title">New intake</legend>
+          <p>Capture the supplied text and approvals. Submission freezes a revision for a scripted check. Max 2 MiB; no external inference.</p>
+          <button type="button" onClick={loadExample}>Load fictional example</button>
+          <label className="pilot-title" htmlFor="pilot-title">Working title
+            <input id="pilot-title" name="title" value={title} required onChange={(event) => { changed(); setTitle(event.target.value); }} />
+          </label>
+
+          <section className="pilot-section" aria-labelledby="pilot-claims-title">
+            <h3 id="pilot-claims-title">1. Claims and elements</h3>
+            <p className="pilot-hint">Enter claims in order and confirm each exact text span separately.</p>
+            {claims.map((claim, index) => (
+              <ClaimEditor key={claim.key} claim={claim} index={index} nextKey={nextKey}
+                onEdit={(updated) => { changed(); setClaims(claims.map((item) => item.key === claim.key ? updated : item)); }}
+                onConfirm={(updated) => { setProblem(null); setClaims(claims.map((item) => item.key === claim.key ? updated : item)); }}
+                onRemove={() => { changed(); setClaims(claims.filter((item) => item.key !== claim.key)); }} />
+            ))}
+            <button type="button" onClick={() => {
+              changed();
+              const key = nextKey();
+              setClaims([...claims, { key, id: `C${key}`, number: String(claims.length + 1), text: "", parentIds: "", elements: [] }]);
+            }}>Add claim</button>
+          </section>
+
+          <section className="pilot-section" aria-labelledby="pilot-excerpts-title">
+            <h3 id="pilot-excerpts-title">2. Source excerpts</h3>
+            <p className="pilot-hint">Give each fictional excerpt a stable ID and locator, then approve it for this revision.</p>
+            {excerpts.map((excerpt, index) => {
+              const prefix = `excerpt-${excerpt.key}`;
+              function update(patch: Partial<Excerpt>) {
+                changed();
+                setExcerpts(excerpts.map((item) => item.key === excerpt.key ? { ...item, approved: false, ...patch } : item));
+              }
+              return (
+                <fieldset className="pilot-record" key={excerpt.key}>
+                  <legend>Excerpt {index + 1}</legend>
+                  <div className="pilot-grid">
+                    <label htmlFor={`${prefix}-id`}>Source ID
+                      <input id={`${prefix}-id`} name={`${prefix}-id`} spellCheck={false} value={excerpt.id} required
+                        onChange={(event) => update({ id: event.target.value })} />
+                    </label>
+                    <label htmlFor={`${prefix}-locator`}>Source locator
+                      <input id={`${prefix}-locator`} name={`${prefix}-locator`} value={excerpt.locator} required
+                        onChange={(event) => update({ locator: event.target.value })} />
+                    </label>
+                  </div>
+                  <label htmlFor={`${prefix}-text`}>Verbatim excerpt
+                    <textarea id={`${prefix}-text`} name={`${prefix}-text`} rows={3} value={excerpt.text} required
+                      onChange={(event) => update({ text: event.target.value })} />
+                  </label>
+                  <label className="pilot-check">
+                    <input type="checkbox" name={`${prefix}-approved`} checked={excerpt.approved} required
+                      onChange={(event) => {
+                        setProblem(null);
+                        const approved = event.target.checked;
+                        setExcerpts(excerpts.map((item) => item.key === excerpt.key ? { ...item, approved } : item));
+                      }} />
+                    Approve this fictional excerpt
+                  </label>
+                  <button type="button" aria-label={`Remove excerpt ${index + 1}`}
+                    onClick={() => { changed(); setExcerpts(excerpts.filter((item) => item.key !== excerpt.key)); }}>Remove excerpt</button>
+                </fieldset>
+              );
+            })}
+            <button type="button" onClick={() => {
+              changed();
+              const key = nextKey();
+              setExcerpts([...excerpts, { key, id: `S${key}`, locator: "", text: "", approved: false }]);
+            }}>Add excerpt</button>
+          </section>
+
+          <section className="pilot-section" aria-labelledby="pilot-glossary-title">
+            <h3 id="pilot-glossary-title">3. Glossary <span className="pilot-hint">(optional)</span></h3>
+            {glossary.map((entry, index) => {
+              const prefix = `glossary-${entry.key}`;
+              function update(patch: Partial<GlossaryEntry>) {
+                changed();
+                setGlossary(glossary.map((item) => item.key === entry.key ? { ...item, ...patch } : item));
+              }
+              return (
+                <fieldset className="pilot-record" key={entry.key}>
+                  <legend>Glossary entry {index + 1}</legend>
+                  <div className="pilot-grid">
+                    <label htmlFor={`${prefix}-term`}>Term
+                      <input id={`${prefix}-term`} name={`${prefix}-term`} value={entry.term} required onChange={(event) => update({ term: event.target.value })} />
+                    </label>
+                    <label htmlFor={`${prefix}-definition`}>Definition
+                      <input id={`${prefix}-definition`} name={`${prefix}-definition`} value={entry.definition} required
+                        onChange={(event) => update({ definition: event.target.value })} />
+                    </label>
+                  </div>
+                  <button type="button" aria-label={`Remove glossary entry ${index + 1}`}
+                    onClick={() => { changed(); setGlossary(glossary.filter((item) => item.key !== entry.key)); }}>Remove term</button>
+                </fieldset>
+              );
+            })}
+            <button type="button" onClick={() => {
+              changed();
+              setGlossary([...glossary, { key: nextKey(), term: "", definition: "" }]);
+            }}>Add term</button>
+          </section>
+          <div className="pilot-submit">
+            <label className="pilot-check">
+              <input type="checkbox" name="syntheticAttestation" required checked={attested}
+                onChange={(event) => { setProblem(null); setAttested(event.target.checked); }} />
+              I confirm that all of this material is fictional.
+            </label>
+            {problem && (
+              <div className="pilot-problem" ref={issueBox} tabIndex={-1}>
+                <p><strong>{problem.error}</strong></p>
+                {problem.issues?.length ? (
+                  <ul>{problem.issues.map(({ path, message }, index) => <li key={index}>{problemPath(path)}: {message}</li>)}</ul>
+                ) : null}
+              </div>
+            )}
+            <button className="pilot-primary" type="submit">{pending ? "Queuing revision…" : "Freeze and queue revision"}</button>
+          </div>
+        </fieldset>
+      </form>
+    </div>
+  );
+}

@@ -5,3 +5,13 @@
 .env
 .env.*
 !.env.example
+
+# Local build artifacts
+node_modules/
+.next/
+*.tsbuildinfo
+.venv/
+__pycache__/
+.pytest_cache/
+
+next-env.d.ts

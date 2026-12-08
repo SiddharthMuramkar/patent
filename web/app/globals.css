@@ -1,0 +1,146 @@
+:root {
+  color-scheme: light;
+  --paper: #f6f5ef;
+  --surface: #fffefa;
+  --ink: #202c27;
+  --muted: #4f6158;
+  --line: #cad2c8;
+  --control-line: #718179;
+  --accent: #135b47;
+  --focus: #235ab4;
+  --error: #8b2323;
+  color: var(--ink);
+  background: var(--paper);
+  font: 100%/1.5 system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+main {
+  max-inline-size: 52rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 4vw, 3rem);
+}
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+h1, h2, h3, p { margin-block: 0; }
+h1 { font-size: clamp(1.8rem, 5vw, 2.6rem); line-height: 1.15; letter-spacing: -.035em; }
+h2, legend { line-height: 1.25; }
+a { color: var(--accent); text-underline-offset: .18em; }
+
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  border: 1px solid var(--control-line);
+  border-radius: .45rem;
+  background: var(--surface);
+  padding: .5rem .85rem;
+  min-block-size: 2.75rem;
+  cursor: pointer;
+}
+button:not(:disabled):hover { border-color: var(--accent); background: #eff8f4; }
+button:disabled { cursor: wait; opacity: .75; }
+:where(a, button, input, textarea, [tabindex]):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.pilot-workspace { display: grid; gap: 1.25rem; margin-block-start: 1.25rem; }
+.pilot-banner, .pilot-progress {
+  display: grid;
+  gap: .3rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  padding: 1rem 1.15rem;
+  background: var(--surface);
+}
+.pilot-banner { background: #faf2db; border-color: #d5c192; }
+.pilot-kicker { font-size: .8rem; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
+.pilot-progress h2 { font-size: 1.15rem; }
+.pilot-job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+  color: var(--muted);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.pilot-workspace fieldset { min-inline-size: 0; }
+.pilot-workspace legend { padding-inline: .35rem; font-weight: 700; }
+.pilot-intake {
+  display: grid;
+  align-items: start;
+  gap: 1.15rem;
+  margin: 0;
+  padding: 1rem clamp(.8rem, 3vw, 1.25rem) 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: var(--surface);
+}
+.pilot-intake > legend { font-size: 1.4rem; }
+.pilot-intake button { justify-self: start; }
+.pilot-section {
+  display: grid;
+  gap: .7rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--line);
+}
+.pilot-section h3 { font-size: 1.08rem; }
+.pilot-record, .pilot-element {
+  display: grid;
+  gap: .75rem;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  padding: .85rem;
+  background: #fbfcf9;
+}
+.pilot-element { background: var(--surface); border-style: dashed; }
+.pilot-grid {
+  display: grid;
+  gap: .6rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+}
+.pilot-intake label, .pilot-span {
+  display: grid;
+  gap: .28rem;
+  font-size: .925rem;
+  font-weight: 550;
+}
+.pilot-intake input:not([type="checkbox"]), .pilot-intake textarea {
+  width: 100%;
+  min-block-size: 2.6rem;
+  padding: .45rem .55rem;
+  border: 1px solid var(--control-line);
+  border-radius: .35rem;
+  background: var(--surface);
+  font-size: 1rem;
+}
+.pilot-intake textarea { resize: vertical; }
+.pilot-intake .pilot-check {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  min-block-size: 2.75rem;
+  width: fit-content;
+}
+.pilot-check input {
+  flex: none;
+  margin: 0;
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: var(--accent);
+}
+.pilot-hint, .pilot-span small { color: var(--muted); font-size: .875rem; font-weight: 450; }
+.pilot-span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pilot-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.pilot-submit { display: grid; gap: .6rem; border-block-start: 1px solid var(--line); padding-block-start: .8rem; }
+.pilot-primary, .pilot-primary:not(:disabled):hover { border-color: var(--accent); background: var(--accent); color: white; }
+.pilot-primary:not(:disabled):hover { background: #0e4737; }
+.pilot-error, .pilot-problem { color: var(--error); }
+.pilot-error:empty { display: none; }
+.pilot-problem { background: #fff3f3; border: 1px solid #e0abab; border-radius: .45rem; padding: .65rem .85rem; }
+.pilot-problem ul { margin-block: .4rem 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }

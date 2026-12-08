@@ -1,0 +1,105 @@
+import { createHash } from "node:crypto";
+import { Pool } from "pg";
+import type { Intake } from "./intake";
+
+export type Job = {
+  jobId: string;
+  revisionId: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  stage: string;
+  errorCode: string | null;
+};
+
+export type JobStore = {
+  submit(projectId: string, intake: Intake): Promise<Job>;
+  status(projectId: string, jobId: string): Promise<Job | null>;
+};
+
+// This slice only runs the local scripted workflow. Bump the relevant version
+// when a later migration replaces the intake contract or drafting behavior.
+export const revisionVersions = {
+  intake: "synthetic-intake-v1",
+  profile: "pilot-profile-v1",
+  prompt: "scripted-v1",
+  renderer: "not-available-v1",
+};
+
+const jobColumns = `j.id AS "jobId", j.revision_id AS "revisionId", j.status, j.stage, j.error_code AS "errorCode"`;
+
+export function makePostgresJobStore(pool: Pool): JobStore {
+  return {
+    async submit(projectId, intake) {
+      const snapshot = JSON.stringify(intake);
+      const versions = JSON.stringify(revisionVersions);
+      const fingerprint = createHash("sha256").update(JSON.stringify([intake, revisionVersions])).digest("hex");
+      const client = await pool.connect();
+      let discard = false;
+      try {
+        await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        const revision = await client.query<{ id: string }>(
+          `INSERT INTO patent.revisions (project_id, fingerprint, intake, versions)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (project_id, fingerprint) DO NOTHING
+           RETURNING id`,
+          [projectId, fingerprint, snapshot, versions],
+        );
+        if (revision.rows[0]) {
+          await client.query("INSERT INTO patent.jobs (revision_id) VALUES ($1)", [revision.rows[0].id]);
+        }
+        const result = await client.query<Job>(
+          `SELECT ${jobColumns}
+             FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
+            WHERE r.project_id = $1 AND r.fingerprint = $2`,
+          [projectId, fingerprint],
+        );
+        if (!result.rows[0]) throw new Error("job_missing_after_submit");
+        await client.query("COMMIT");
+        return result.rows[0];
+      } catch (error) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // Don't reuse a connection that failed to roll back.
+          discard = true;
+        }
+        throw error;
+      } finally {
+        client.release(discard);
+      }
+    },
+    async status(projectId, jobId) {
+      const result = await pool.query<Job>(
+        `SELECT ${jobColumns}
+           FROM patent.jobs j JOIN patent.revisions r ON r.id = j.revision_id
+          WHERE r.project_id = $1 AND j.id = $2`,
+        [projectId, jobId],
+      );
+      return result.rows[0] ?? null;
+    },
+  };
+}
+
+let store: JobStore | undefined;
+export function getJobStore(): JobStore {
+  if (store) return store;
+  const url = new URL(process.env.PATENT_WEB_DATABASE_URL ?? "");
+  if (url.protocol !== "postgresql:" || url.username !== "patent_web" || !url.password ||
+      !url.hostname.endsWith(".neon.tech") || !url.hostname.includes("-pooler.") ||
+      url.searchParams.get("sslmode") !== "verify-full") {
+    throw new Error("invalid_web_database_config");
+  }
+  // Never let URL options override verification or redirect the connection.
+  url.search = "";
+  const pool = new Pool({
+    connectionString: url.toString(),
+    ssl: { rejectUnauthorized: true, servername: url.hostname },
+    enableChannelBinding: true,
+    max: 3,
+    connectionTimeoutMillis: 5_000,
+    query_timeout: 10_000,
+    idleTimeoutMillis: 20_000,
+  });
+  pool.on("error", () => process.stderr.write("web.database_idle_connection_failed\n"));
+  store = makePostgresJobStore(pool);
+  return store;
+}
