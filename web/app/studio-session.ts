@@ -4,7 +4,7 @@ import { getWorkosConfig } from "../src/workos-config";
 
 export async function readStudioSession() {
   const config = getWorkosConfig();
-  if (!config) return { state: "unavailable" } as const;
+  if (!config) return { state: process.env.VERCEL_ENV === "preview" ? "preview" : "unavailable" } as const;
   try {
     const { user, impersonator } = await withAuth();
     const failure = authorizationFailure(config, user ? {
