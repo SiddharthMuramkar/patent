@@ -1116,6 +1116,83 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
     assert.ok(firmBody.tenantId);
   });
 
+  await t.test("enforces regression walls on transferred handoffs, non-member practitioner authority and forged audit inserts", async () => {
+    const firmBody = await asUser(firmOwner, async () => json(await ops.context()));
+
+    // 1. Blocked target in destination firm cannot read the transferred handoff row via API or RLS.
+    const transferRes = await asUser(inventor, () => ops.createMatter({ title: "Transferred walled handoff" }));
+    assert.equal(transferRes.status, 201);
+    const transferMatterId = (await json(transferRes)).matterId;
+    const req = await asUser(inventor, () => ops.requestHandoff(transferMatterId, {
+      targetOrgId: "org_firm_alpha", targetUserId: firmPractitioner.id, reason: "secret transfer reason",
+    }));
+    assert.equal(req.status, 201);
+    const reqBody = await json(req);
+    const decided = await asUser(inventor, () => ops.decideHandoff(reqBody.handoffId, {
+      decision: "transfer", reason: "secret transfer approval",
+    }));
+    assert.equal(decided.status, 200);
+    const decidedBody = await json(decided);
+    assert.equal(decidedBody.resultMatterId, transferMatterId);
+    const blocked = await asUser(firmOwner, () => ops.blockEthicalWall(transferMatterId, {
+      blockedUserId: firmPractitioner.id, reason: "firm conflict after transfer",
+    }));
+    assert.equal(blocked.status, 201);
+    assert.equal((await asUser(firmPractitioner, () => ops.getMatter(transferMatterId))).status, 404);
+    const handoffsApi = await asUser(firmPractitioner, () => ops.listHandoffs());
+    assert.equal(handoffsApi.status, 200);
+    assert.deepEqual(
+      (await json<Array<{ handoffId: string }>>(handoffsApi)).filter((row) => row.handoffId === reqBody.handoffId),
+      [],
+    );
+    const directHandoff = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmPractitioner.id, now: now() }, async (client) => {
+      return (await client.query("SELECT handoff_id, reason FROM patent.matter_handoffs WHERE matter_id = $1", [transferMatterId])).rows;
+    });
+    assert.deepEqual(directHandoff, []);
+
+    // 2. Verified practitioner without a matter membership cannot exercise authority on that matter.
+    const otherRes = await asUser(firmOwner, () => ops.createMatter({ title: "Unassigned firm matter" }));
+    assert.equal(otherRes.status, 201);
+    const otherMatterId = (await json(otherRes)).matterId;
+    const crossAction = await asUser(firmPractitioner, () => ops.exercisePractitionerAuthority(otherMatterId, {
+      actionType: "legal_fact_override", jurisdiction: "US", reason: "cross-matter override",
+    }));
+    assert.ok(crossAction.status === 403 || crossAction.status === 404, `unexpected status ${crossAction.status}`);
+    const crossRows = await adminDb.query(
+      "SELECT action_id FROM patent.practitioner_authority_actions WHERE matter_id = $1",
+      [otherMatterId],
+    );
+    assert.deepEqual(crossRows.rows, []);
+
+    // 3. Same-tenant non-member cannot directly forge audit events against another member's matter.
+    await assert.rejects(
+      withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmBystander.id, now: now() }, async (client) => {
+        await client.query(
+          `INSERT INTO patent.audit_events
+             (event_id, tenant_id, matter_id, actor_user_id, event_type, subject_id, reason, details, created_at)
+           VALUES (gen_random_uuid(), $1, $2, $3, 'forged_compliance_event', NULL, 'forged reason', '{}'::jsonb, $4)`,
+          [firmBody.tenantId, state.firmMatterId!, firmBystander.id, now().toISOString()],
+        );
+      }),
+      /row-level security|violates/i,
+    );
+    const forged = await adminDb.query(
+      "SELECT event_id FROM patent.audit_events WHERE event_type = 'forged_compliance_event'",
+    );
+    assert.deepEqual(forged.rows, []);
+    const legitimateMemberInsert = await withRuntimeRole(
+      web, { tenantId: firmBody.tenantId, userId: firmOwner.id, now: now() }, async (client) => {
+        await client.query(
+          `INSERT INTO patent.audit_events
+             (event_id, tenant_id, matter_id, actor_user_id, event_type, subject_id, reason, details, created_at)
+           VALUES (gen_random_uuid(), $1, $2, $3, 'member_audit_check', NULL, 'member allowed', '{}'::jsonb, $4)`,
+          [firmBody.tenantId, state.firmMatterId!, firmOwner.id, now().toISOString()],
+        );
+      },
+    );
+    assert.equal(legitimateMemberInsert, undefined);
+  });
+
   await t.test("denies blocked Org Admins walled-matter authority, handoff, attestation and break-glass records until an active Break-Glass Session", async () => {
     const firmBody = await asUser(firmOwner, async () => json(await ops.context()));
     const firmMatterId = state.firmMatterId!;

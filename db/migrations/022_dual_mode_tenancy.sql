@@ -558,7 +558,24 @@ CREATE POLICY audit_events_select ON patent.audit_events
     );
 CREATE POLICY audit_events_insert ON patent.audit_events
     FOR INSERT TO PUBLIC
-    WITH CHECK (tenant_id = patent.app_tenant_id() AND actor_user_id = patent.app_user_id());
+    WITH CHECK (
+        tenant_id = patent.app_tenant_id()
+        AND actor_user_id = patent.app_user_id()
+        AND (
+            current_user = 'patent_schema'
+            OR (matter_id IS NULL AND EXISTS (
+                SELECT 1 FROM patent.tenant_members tm
+                 WHERE tm.tenant_id = audit_events.tenant_id
+                   AND tm.user_id = patent.app_user_id() AND tm.revoked_at IS NULL
+            ))
+            OR (matter_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM patent.matter_members mm
+                 WHERE mm.matter_id = audit_events.matter_id
+                   AND mm.tenant_id = audit_events.tenant_id
+                   AND mm.user_id = patent.app_user_id() AND mm.revoked_at IS NULL
+            ))
+        )
+    );
 
 CREATE POLICY ethical_wall_blocks_select ON patent.ethical_wall_blocks
     FOR SELECT TO PUBLIC
@@ -849,8 +866,14 @@ CREATE POLICY practitioner_authority_actions_ethical_wall_deny ON patent.practit
     WITH CHECK (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()));
 CREATE POLICY matter_handoffs_ethical_wall_deny ON patent.matter_handoffs
     AS RESTRICTIVE FOR ALL TO PUBLIC
-    USING (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()))
-    WITH CHECK (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()));
+    USING (
+        NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
+        AND NOT patent.ethical_wall_denied(target_tenant_id, matter_id, patent.app_user_id())
+    )
+    WITH CHECK (
+        NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
+        AND NOT patent.ethical_wall_denied(target_tenant_id, matter_id, patent.app_user_id())
+    );
 CREATE POLICY client_authority_attestations_ethical_wall_deny ON patent.client_authority_attestations
     AS RESTRICTIVE FOR ALL TO PUBLIC
     USING (matter_id IS NULL OR NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()))
@@ -1719,6 +1742,14 @@ BEGIN
     PERFORM set_config('app.lookup_matter_id', p_matter::text, true);
     IF NOT EXISTS (
         SELECT 1 FROM patent.matters m WHERE m.matter_id = p_matter AND m.tenant_id = v_tenant
+    ) THEN
+        PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_lookup, ''), true);
+        RAISE EXCEPTION 'matter_not_found' USING ERRCODE = 'P0002';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM patent.matter_members mm
+         WHERE mm.matter_id = p_matter AND mm.tenant_id = v_tenant
+           AND mm.user_id = v_caller AND mm.revoked_at IS NULL
     ) THEN
         PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_lookup, ''), true);
         RAISE EXCEPTION 'matter_not_found' USING ERRCODE = 'P0002';
