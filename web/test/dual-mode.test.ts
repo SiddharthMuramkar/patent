@@ -128,6 +128,10 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
     id: "user_firm_searcher", email: "searcher@firm.example.test", emailVerified: true,
     orgId: "org_firm_alpha", orgRole: "searcher",
   };
+  const firmBystander: TestIdentity = {
+    id: "user_firm_bystander", email: "bystander@firm.example.test", emailVerified: true,
+    orgId: "org_firm_alpha", orgRole: "member",
+  };
 
   const state: {
     personalTenantId?: string;
@@ -208,6 +212,27 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
       { rolname: "patent_web", rolbypassrls: false },
       { rolname: "patent_worker", rolbypassrls: false },
     ]);
+    const wallRole = await schema.query(
+      "SELECT rolname, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname = 'patent_wall_eval'",
+    );
+    assert.deepEqual(wallRole.rows, [
+      { rolname: "patent_wall_eval", rolcanlogin: false, rolbypassrls: true },
+    ]);
+    const wallMembership = await schema.query(
+      "SELECT pg_has_role('patent_web', 'patent_wall_eval', 'MEMBER') AS web_member, pg_has_role('patent_worker', 'patent_wall_eval', 'MEMBER') AS worker_member",
+    );
+    assert.deepEqual(wallMembership.rows, [{ web_member: false, worker_member: false }]);
+    const wallOwner = await schema.query(
+      `SELECT o.rolname FROM pg_proc f
+         JOIN pg_namespace n ON n.oid = f.pronamespace
+         JOIN pg_roles o ON o.oid = f.proowner
+        WHERE n.nspname = 'patent' AND f.proname = 'ethical_wall_denied' AND f.pronargs = 3`,
+    );
+    assert.deepEqual(wallOwner.rows, [{ rolname: "patent_wall_eval" }]);
+    assert.deepEqual(
+      (await schema.query("SELECT to_regprocedure('patent.wall_eval_active()') AS fn")).rows,
+      [{ fn: null }],
+    );
 
     const rlsTables = await schema.query(
       `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
@@ -1110,6 +1135,36 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
     assert.equal(blockedAuthorityApi.status, 200);
     assert.deepEqual(await json(blockedAuthorityApi), []);
 
+    // A same-tenant ordinary org member with no matter_members grant sees no matter-scoped
+    // break-glass or attestation records, directly or through operations.
+    const bystanderContext = await asUser(firmBystander, async () => json(await ops.context()));
+    assert.equal(bystanderContext.tenantId, firmBody.tenantId);
+    assert.equal(bystanderContext.orgRole, "member");
+    const bystanderDirect = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmBystander.id, now: now() }, async (client) => {
+      const matters = (await client.query("SELECT matter_id FROM patent.matters WHERE matter_id = $1", [firmMatterId])).rows;
+      const authority = (await client.query("SELECT action_id FROM patent.practitioner_authority_actions")).rows;
+      const attestations = (await client.query("SELECT attestation_id, matter_id FROM patent.client_authority_attestations")).rows;
+      const sessions = (await client.query("SELECT session_id, matter_id, reason FROM patent.break_glass_sessions")).rows;
+      const approvals = (await client.query("SELECT approval_id, session_id FROM patent.break_glass_approvals")).rows;
+      const blocks = (await client.query("SELECT block_id FROM patent.ethical_wall_blocks")).rows;
+      return { matters, authority, attestations, sessions, approvals, blocks };
+    });
+    assert.deepEqual(bystanderDirect, { matters: [], authority: [], attestations: [], sessions: [], approvals: [], blocks: [] });
+    assert.equal((await asUser(firmBystander, () => ops.getMatter(firmMatterId))).status, 404);
+    const bystanderAuthority = await asUser(firmBystander, () => ops.listAuthorityActions(firmMatterId));
+    assert.equal(bystanderAuthority.status, 200);
+    assert.deepEqual(await json(bystanderAuthority), []);
+    const bystanderHandoffs = await asUser(firmBystander, () => ops.listHandoffs());
+    assert.equal(bystanderHandoffs.status, 200);
+    assert.deepEqual(await json(bystanderHandoffs), []);
+    assert.equal((await asUser(firmBystander, () => ops.listMatterMembers(firmMatterId))).status, 403);
+    const existingSession = await adminDb.query(
+      "SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1 ORDER BY created_at LIMIT 1",
+      [firmMatterId],
+    );
+    assert.ok(existingSession.rows[0]?.session_id);
+    assert.equal((await asUser(firmBystander, () => ops.approveBreakGlass(existingSession.rows[0].session_id))).status, 403);
+
     // Handoff reasons are hidden from a blocked Org Admin target via both API and direct runtime queries.
     const handoffMatter = await asUser(inventor, () => ops.createMatter({ title: "Walled handoff matter" }));
     assert.equal(handoffMatter.status, 201);
@@ -1172,5 +1227,28 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
       return { authority, attestations, sessions, approvals, blocks };
     });
     assert.deepEqual(afterExpiry, { authority: [], attestations: [], sessions: [], approvals: [], blocks: [] });
+
+    // Spoofing the former internal wall-evaluation GUC must not disable the wall.
+    const spoofed = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      await client.query("SELECT set_config('app.wall_eval', 'on', true)");
+      const setting = (await client.query("SELECT current_setting('app.wall_eval', true) AS value")).rows[0].value;
+      const matters = (await client.query("SELECT matter_id FROM patent.matters WHERE matter_id = $1", [firmMatterId])).rows;
+      const authority = (await client.query("SELECT action_id FROM patent.practitioner_authority_actions WHERE matter_id = $1", [firmMatterId])).rows;
+      const attestations = (await client.query("SELECT attestation_id FROM patent.client_authority_attestations WHERE matter_id = $1", [firmMatterId])).rows;
+      const sessions = (await client.query("SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1", [firmMatterId])).rows;
+      const approvals = (await client.query("SELECT approval_id FROM patent.break_glass_approvals")).rows;
+      const blocks = (await client.query("SELECT block_id FROM patent.ethical_wall_blocks WHERE matter_id = $1", [firmMatterId])).rows;
+      const handoffs = (await client.query("SELECT handoff_id FROM patent.matter_handoffs")).rows;
+      const uploads = (await client.query("SELECT upload_id FROM patent.matter_uploads WHERE matter_id = $1", [firmMatterId])).rows;
+      const denied = (await client.query(
+        "SELECT patent.ethical_wall_denied($1, $2, $3) AS denied",
+        [firmBody.tenantId, firmMatterId, firmAdmin.id],
+      )).rows[0].denied;
+      return { setting, matters, authority, attestations, sessions, approvals, blocks, handoffs, uploads, denied };
+    });
+    assert.deepEqual(spoofed, {
+      setting: "on", matters: [], authority: [], attestations: [], sessions: [],
+      approvals: [], blocks: [], handoffs: [], uploads: [], denied: true,
+    });
   });
 });

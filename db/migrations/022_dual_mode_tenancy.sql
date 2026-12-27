@@ -305,15 +305,6 @@ ALTER TABLE patent.client_authority_attestations FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.cross_border_disclosures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.cross_border_disclosures FORCE ROW LEVEL SECURITY;
 
--- Internal guard used by the SECURITY DEFINER ethical-wall evaluator so its
--- own RLS-protected queries do not recurse through restrictive wall policies.
-CREATE FUNCTION patent.wall_eval_active() RETURNS boolean
-LANGUAGE sql STABLE
-AS $$
-    SELECT current_user = 'patent_schema'
-       AND COALESCE(current_setting('app.wall_eval', true), '') = 'on'
-$$;
-
 CREATE FUNCTION patent.matter_belongs_to_tenant(p_tenant uuid, p_matter uuid)
 RETURNS boolean
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -590,14 +581,59 @@ CREATE POLICY ethical_wall_blocks_insert ON patent.ethical_wall_blocks
 
 CREATE POLICY break_glass_sessions_select ON patent.break_glass_sessions
     FOR SELECT TO PUBLIC
-    USING (tenant_id = patent.app_tenant_id());
+    USING (
+        tenant_id = patent.app_tenant_id()
+        AND (
+            current_user = 'patent_schema'
+            OR EXISTS (
+                SELECT 1 FROM patent.matter_members mm
+                 WHERE mm.matter_id = break_glass_sessions.matter_id
+                   AND mm.tenant_id = break_glass_sessions.tenant_id
+                   AND mm.user_id = patent.app_user_id()
+                   AND mm.revoked_at IS NULL
+            )
+            OR EXISTS (
+                SELECT 1 FROM patent.tenant_members tm
+                 WHERE tm.tenant_id = break_glass_sessions.tenant_id
+                   AND tm.user_id = patent.app_user_id()
+                   AND tm.revoked_at IS NULL
+                   AND (tm.org_role IN ('tenant_owner', 'tenant_admin') OR tm.is_compliance_actor)
+            )
+        )
+    );
 CREATE POLICY break_glass_sessions_insert ON patent.break_glass_sessions
     FOR INSERT TO PUBLIC
     WITH CHECK (tenant_id = patent.app_tenant_id());
 
 CREATE POLICY break_glass_approvals_select ON patent.break_glass_approvals
     FOR SELECT TO PUBLIC
-    USING (tenant_id = patent.app_tenant_id());
+    USING (
+        tenant_id = patent.app_tenant_id()
+        AND (
+            current_user = 'patent_schema'
+            OR EXISTS (
+                SELECT 1 FROM patent.break_glass_sessions s
+                 WHERE s.session_id = break_glass_approvals.session_id
+                   AND s.tenant_id = break_glass_approvals.tenant_id
+                   AND (
+                       EXISTS (
+                           SELECT 1 FROM patent.matter_members mm
+                            WHERE mm.matter_id = s.matter_id
+                              AND mm.tenant_id = s.tenant_id
+                              AND mm.user_id = patent.app_user_id()
+                              AND mm.revoked_at IS NULL
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM patent.tenant_members tm
+                            WHERE tm.tenant_id = break_glass_approvals.tenant_id
+                              AND tm.user_id = patent.app_user_id()
+                              AND tm.revoked_at IS NULL
+                              AND (tm.org_role IN ('tenant_owner', 'tenant_admin') OR tm.is_compliance_actor)
+                       )
+                   )
+            )
+        )
+    );
 CREATE POLICY break_glass_approvals_insert ON patent.break_glass_approvals
     FOR INSERT TO PUBLIC
     WITH CHECK (tenant_id = patent.app_tenant_id());
@@ -674,7 +710,27 @@ CREATE POLICY policy_acceptances_insert ON patent.policy_acceptances
 
 CREATE POLICY client_authority_attestations_select ON patent.client_authority_attestations
     FOR SELECT TO PUBLIC
-    USING (tenant_id = patent.app_tenant_id());
+    USING (
+        tenant_id = patent.app_tenant_id()
+        AND (
+            current_user = 'patent_schema'
+            OR user_id = patent.app_user_id()
+            OR EXISTS (
+                SELECT 1 FROM patent.matter_members mm
+                 WHERE mm.matter_id = client_authority_attestations.matter_id
+                   AND mm.tenant_id = client_authority_attestations.tenant_id
+                   AND mm.user_id = patent.app_user_id()
+                   AND mm.revoked_at IS NULL
+            )
+            OR EXISTS (
+                SELECT 1 FROM patent.tenant_members tm
+                 WHERE tm.tenant_id = client_authority_attestations.tenant_id
+                   AND tm.user_id = patent.app_user_id()
+                   AND tm.revoked_at IS NULL
+                   AND (tm.org_role IN ('tenant_owner', 'tenant_admin') OR tm.is_compliance_actor)
+            )
+        )
+    );
 CREATE POLICY client_authority_attestations_insert ON patent.client_authority_attestations
     FOR INSERT TO PUBLIC
     WITH CHECK (tenant_id = patent.app_tenant_id() AND user_id = patent.app_user_id());
@@ -714,7 +770,9 @@ CREATE TRIGGER cross_border_disclosures_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON patent.cross_border_disclosures
     FOR EACH STATEMENT EXECUTE FUNCTION patent.deny_mutation();
 
--- Ethical-wall evaluator: a blocked user (including Org Admins) is denied
+-- Ethical-wall evaluator owned by the NOLOGIN BYPASSRLS patent_wall_eval role:
+-- it reads wall/break-glass tables without RLS recursion and without any
+-- caller-settable GUC flag. A blocked user (including Org Admins) is denied
 -- unless a reasoned, time-bounded, dual-approved break-glass session by two
 -- distinct non-blocked admins/compliance actors is active at patent.request_now().
 CREATE FUNCTION patent.ethical_wall_denied(p_tenant uuid, p_matter uuid, p_user text)
@@ -723,18 +781,12 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_old_tenant text := current_setting('app.tenant_id', true);
-    v_old_eval text := current_setting('app.wall_eval', true);
     v_blocked boolean;
     v_valid boolean;
 BEGIN
-    -- Nested calls from this function's own RLS-protected reads must terminate.
-    IF patent.wall_eval_active() THEN
-        RETURN false;
-    END IF;
     IF p_tenant IS NULL OR p_matter IS NULL OR p_user IS NULL OR btrim(p_user) = '' THEN
         RETURN false;
     END IF;
-    PERFORM set_config('app.wall_eval', 'on', true);
     PERFORM set_config('app.tenant_id', p_tenant::text, true);
     SELECT EXISTS (
         SELECT 1 FROM patent.ethical_wall_blocks b
@@ -742,7 +794,6 @@ BEGIN
     ) INTO v_blocked;
     IF NOT v_blocked THEN
         PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
-        PERFORM set_config('app.wall_eval', COALESCE(v_old_eval, ''), true);
         RETURN false;
     END IF;
     SELECT EXISTS (
@@ -768,7 +819,6 @@ BEGIN
            ) >= 2
     ) INTO v_valid;
     PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
-    PERFORM set_config('app.wall_eval', COALESCE(v_old_eval, ''), true);
     RETURN NOT v_valid;
 END;
 $$;
@@ -808,20 +858,12 @@ CREATE POLICY client_authority_attestations_ethical_wall_deny ON patent.client_a
 CREATE POLICY break_glass_sessions_ethical_wall_deny ON patent.break_glass_sessions
     AS RESTRICTIVE FOR ALL TO PUBLIC
     USING (
-        CASE
-            WHEN current_user = 'patent_schema'
-                 AND COALESCE(NULLIF(current_setting('app.lookup_session_id', true), ''), '') IS NOT NULL
-                THEN true
-            ELSE NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
-        END
+        current_user = 'patent_schema'
+        OR NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
     )
     WITH CHECK (
-        CASE
-            WHEN current_user = 'patent_schema'
-                 AND COALESCE(NULLIF(current_setting('app.lookup_session_id', true), ''), '') IS NOT NULL
-                THEN true
-            ELSE NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
-        END
+        current_user = 'patent_schema'
+        OR NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
     );
 CREATE POLICY break_glass_approvals_ethical_wall_deny ON patent.break_glass_approvals
     AS RESTRICTIVE FOR ALL TO PUBLIC
@@ -1071,9 +1113,13 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM patent.matters m WHERE m.matter_id = p_matter AND m.tenant_id = v_tenant
     ) THEN
+        PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_lookup, ''), true);
         RAISE EXCEPTION 'matter_not_found' USING ERRCODE = 'P0002';
     END IF;
     PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_lookup, ''), true);
+    IF patent.ethical_wall_denied(v_tenant, p_matter, v_user) THEN
+        RAISE EXCEPTION 'matter_not_found' USING ERRCODE = 'P0002';
+    END IF;
     v_expires := p_now + make_interval(hours => p_hours);
     INSERT INTO patent.break_glass_sessions
         (session_id, tenant_id, matter_id, subject_user_id, requested_by_user_id, reason, created_at, expires_at)
@@ -1096,15 +1142,12 @@ DECLARE
     v_session patent.break_glass_sessions%ROWTYPE;
     v_allowed boolean := false;
     v_approval_id uuid := gen_random_uuid();
-    v_old_lookup text := current_setting('app.lookup_session_id', true);
 BEGIN
     IF v_tenant IS NULL OR v_user IS NULL THEN
         RAISE EXCEPTION 'tenant_context_required' USING ERRCODE = '28000';
     END IF;
-    PERFORM set_config('app.lookup_session_id', p_session::text, true);
     SELECT * INTO v_session FROM patent.break_glass_sessions s
      WHERE s.session_id = p_session AND s.tenant_id = v_tenant;
-    PERFORM set_config('app.lookup_session_id', COALESCE(v_old_lookup, ''), true);
     IF v_session.session_id IS NULL THEN
         RAISE EXCEPTION 'break_glass_not_found' USING ERRCODE = 'P0002';
     END IF;
@@ -1875,7 +1918,6 @@ ON CONFLICT (policy_key, version, jurisdiction) DO NOTHING;
 
 REVOKE ALL ON FUNCTION patent.provision_identity(text, text, text, text, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.tenant_info(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION patent.wall_eval_active() FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.matter_belongs_to_tenant(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.can_manage_matter_members(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.matter_member_insert_allowed(uuid, uuid, text, text, boolean) FROM PUBLIC;
@@ -1944,5 +1986,14 @@ GRANT INSERT (upload_id, tenant_id, matter_id, uploaded_by_user_id, filename, co
 
 GRANT INSERT (event_id, tenant_id, matter_id, actor_user_id, event_type, subject_id, reason, details, created_at)
    ON patent.audit_events TO patent_web;
+
+-- The ethical-wall evaluator is owned by the internal NOLOGIN BYPASSRLS role and
+-- reads only the wall/break-glass/approval/membership tables needed to decide it.
+-- CREATE on the schema is only needed for OWNER transfer and revoked immediately.
+GRANT USAGE, CREATE ON SCHEMA patent TO patent_wall_eval;
+GRANT SELECT ON patent.ethical_wall_blocks, patent.break_glass_sessions,
+      patent.break_glass_approvals, patent.tenant_members TO patent_wall_eval;
+ALTER FUNCTION patent.ethical_wall_denied(uuid, uuid, text) OWNER TO patent_wall_eval;
+REVOKE CREATE ON SCHEMA patent FROM patent_wall_eval;
 
 COMMIT;

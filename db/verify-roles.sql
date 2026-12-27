@@ -6,14 +6,47 @@ SELECT current_user AS login,
        ) AND NOT EXISTS (
            SELECT FROM pg_catalog.pg_roles n
             WHERE n.rolname = 'neon_superuser' AND pg_has_role(n.oid, 'MEMBER')
+       ) AND (
+           current_user = 'patent_schema' OR NOT pg_has_role('patent_wall_eval', 'MEMBER')
        ) AS restricted_login,
        CASE WHEN current_user = 'patent_schema' THEN
            p.nspowner = r.oid AND has_database_privilege(current_database(), 'CREATE')
+           AND EXISTS (
+               SELECT 1 FROM pg_catalog.pg_roles we
+                WHERE we.rolname = 'patent_wall_eval'
+                  AND NOT we.rolcanlogin AND NOT we.rolsuper AND NOT we.rolcreatedb
+                  AND NOT we.rolcreaterole AND NOT we.rolreplication AND we.rolbypassrls
+           )
+           AND EXISTS (
+               SELECT 1 FROM pg_catalog.pg_proc f
+                 JOIN pg_catalog.pg_namespace fn ON fn.oid = f.pronamespace
+                 JOIN pg_catalog.pg_roles fo ON fo.oid = f.proowner
+                WHERE fn.nspname = 'patent' AND f.proname = 'ethical_wall_denied'
+                  AND f.pronargs = 3 AND fo.rolname = 'patent_wall_eval'
+           )
+           AND has_schema_privilege('patent_wall_eval', 'patent', 'USAGE')
+           AND NOT has_schema_privilege('patent_wall_eval', 'patent', 'CREATE')
        ELSE
            current_user IN ('patent_web', 'patent_worker')
            AND p.nspowner <> r.oid AND NOT pg_has_role(p.nspowner, 'MEMBER')
            AND has_schema_privilege(p.oid, 'USAGE') AND NOT has_schema_privilege(p.oid, 'CREATE')
            AND NOT has_database_privilege(current_database(), 'CREATE')
+           AND NOT pg_has_role('patent_wall_eval', 'MEMBER')
+           AND EXISTS (
+               SELECT 1 FROM pg_catalog.pg_roles we
+                WHERE we.rolname = 'patent_wall_eval'
+                  AND NOT we.rolcanlogin AND NOT we.rolsuper AND NOT we.rolcreatedb
+                  AND NOT we.rolcreaterole AND NOT we.rolreplication AND we.rolbypassrls
+           )
+           AND EXISTS (
+               SELECT 1 FROM pg_catalog.pg_proc f
+                 JOIN pg_catalog.pg_namespace fn ON fn.oid = f.pronamespace
+                 JOIN pg_catalog.pg_roles fo ON fo.oid = f.proowner
+                WHERE fn.nspname = 'patent' AND f.proname = 'ethical_wall_denied'
+                  AND f.pronargs = 3 AND fo.rolname = 'patent_wall_eval'
+           )
+           AND has_schema_privilege('patent_wall_eval', 'patent', 'USAGE')
+           AND NOT has_schema_privilege('patent_wall_eval', 'patent', 'CREATE')
        END AS schema_permissions,
        CASE WHEN current_user = 'patent_schema' THEN
            NOT EXISTS (
