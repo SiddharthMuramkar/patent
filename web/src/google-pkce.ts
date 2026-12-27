@@ -83,6 +83,8 @@ export function unsealGooglePkceState(
   }
   try {
     const raw = Buffer.from(state, "base64url");
+    // Reject non-canonical base64url encodings so trailing padding-bit tampering is detected.
+    if (raw.toString("base64url") !== state) return null;
     if (raw.length <= IV_BYTES + TAG_BYTES) return null;
     const iv = raw.subarray(0, IV_BYTES);
     const tag = raw.subarray(IV_BYTES, IV_BYTES + TAG_BYTES);
