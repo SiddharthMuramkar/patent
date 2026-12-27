@@ -1,7 +1,21 @@
 # Local issue archive and research notes
 /.scratch/
 
+# Local git worktrees
+/.worktrees/
+
 # Local credentials
 .env
 .env.*
 !.env.example
+
+# Local build artifacts
+.vercel/
+node_modules/
+.next/
+*.tsbuildinfo
+.venv/
+__pycache__/
+.pytest_cache/
+
+next-env.d.ts

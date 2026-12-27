@@ -1,0 +1,32 @@
+{
+  "dataClass": "synthetic",
+  "syntheticAttestation": true,
+  "title": "Imaginary tabletop moon sorter",
+  "claims": [
+    {
+      "id": "C1",
+      "number": 1,
+      "text": "1. A toy with a striped ramp.",
+      "parentIds": [],
+      "elements": [
+        { "id": "C1.E1", "start": 14, "end": 28, "text": "a striped ramp", "confirmed": true }
+      ]
+    },
+    {
+      "id": "C2",
+      "number": 2,
+      "text": "2. The toy of claim 1 with a felt stop.",
+      "parentIds": ["C1"],
+      "elements": [
+        { "id": "C2.E1", "start": 27, "end": 38, "text": "a felt stop", "confirmed": true }
+      ]
+    }
+  ],
+  "excerpts": [
+    { "id": "S1", "locator": "Imaginary notebook, page 1", "text": "The ramp leans into a toy tray so felt moons roll down into it.", "approved": true },
+    { "id": "S2", "locator": "Imaginary notebook, page 2", "text": "A piece of felt lines the tray edge and stops a toy moon.", "approved": true }
+  ],
+  "glossary": [
+    { "term": "moon", "definition": "A felt playing piece in this imaginary toy." }
+  ]
+}

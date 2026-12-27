@@ -1,3 +1,7 @@
+## Branches and worktrees
+
+Create every branch in its own git worktree at `.worktrees/<branch-name>` (`git worktree add -b <branch-name> .worktrees/<branch-name>`). Keep the repo root on `main` and place all new branches and worktrees under `.worktrees/` (this repo convention overrides any global worktree path).
+
 ## Agent skills
 
 ### Issue tracker

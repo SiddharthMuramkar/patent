@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="580" height="384" viewBox="0 0 580 384">
+  <defs>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <path d="M18 0H0v18" fill="none" stroke="#887455" stroke-opacity=".17" stroke-width=".65"/>
+    </pattern>
+    <pattern id="grain" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(37)">
+      <path d="M0 0v6" stroke="#6a614c" stroke-opacity=".45" stroke-width=".7"/>
+    </pattern>
+    <pattern id="felt" width="6.4" height="6.4" patternUnits="userSpaceOnUse">
+      <path d="m1 2 .7-.6m2.8 3.8.7-.6" stroke="#6c4e25" stroke-opacity=".78" stroke-width="1.3" stroke-linecap="round"/>
+    </pattern>
+    <linearGradient id="side" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#e2d5b7"/>
+      <stop offset="1" stop-color="#cbb98d"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#faf5e7"/>
+      <stop offset="1" stop-color="#e9ddbd"/>
+    </linearGradient>
+    <clipPath id="ramp"><path d="m115 104 81-47 208 83-82 47z"/></clipPath>
+  </defs>
+
+  <!-- Drafting grid and registration -->
+  <rect x="20" y="13" width="540" height="352" fill="url(#grid)" stroke="#b4a582" stroke-opacity=".35" stroke-width=".7"/>
+  <g fill="none" stroke="#9c8864" stroke-width=".8" stroke-opacity=".65">
+    <path d="M20 28V13h15m510 0h15v15M20 350v15h15m510 0h15v-15"/>
+    <path d="M98 194h371M290 34v310" stroke-dasharray="2 6" opacity=".53"/>
+    <circle cx="290" cy="194" r="7" opacity=".55"/>
+    <path d="M39 30v14m-7-7h14m494 300v14m-7-7h14"/>
+    <path d="M70 365v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5m36 5v-5"/>
+  </g>
+
+  <!-- Projection lines show how the three components register -->
+  <g fill="none" stroke="#8d744b" stroke-width="1" stroke-dasharray="4 4" opacity=".8">
+    <path d="M197 73v109m127 2v64m80-108v84m-11-25v65m83-44v39"/>
+    <path d="M184 247v35m319-34v35"/>
+  </g>
+
+  <!-- Base tray -->
+  <g stroke="#393a2f" stroke-width="1.2" stroke-linejoin="round">
+    <path d="m179 245 99-57 226 58-95 69z" fill="#9b8150" stroke="none" opacity=".1" transform="translate(-8 23)"/>
+    <path d="m181 238 228 58 95-55v26l-95 55-228-58z" fill="url(#side)"/>
+    <path d="m409 296 95-55v26l-95 55z" fill="url(#grain)"/>
+    <path d="m181 238 228 58 95-55-228-58z" fill="url(#face)"/>
+    <path d="m201 237 208 53 76-46-207-52z" fill="#d6c59b"/>
+    <path d="m201 237 77-45 207 52-17 10-190-49-61 36z" fill="#ab966c"/>
+    <path d="m201 237 77-45 207 52-17 10-190-49-61 36z" fill="url(#grain)" stroke="none"/>
+    <path d="m217 241 61-36 190 49-59 36z" fill="#f1e6ca"/>
+    <path d="m202 243 207 53m10-5 76-44M187 258l214 54m17-4 79-46" fill="none" stroke-width=".65" opacity=".65"/>
+    <path d="M409 296v26" fill="none"/>
+    <path d="m263 264 68 17m-106-27 26 7m103 26 38 10m-192-42 60 15m42 10 62 16m-160-75 51-29m42 8 41 10m12 3 47 12" fill="none" stroke="#8f7951" stroke-width=".7" opacity=".57"/>
+    <g fill="#b9a67c" stroke-width=".8">
+      <ellipse cx="195" cy="242" rx="3.3" ry="1.55"/>
+      <ellipse cx="410" cy="292" rx="3.3" ry="1.55"/>
+      <ellipse cx="492" cy="242" rx="3.3" ry="1.55"/>
+    </g>
+  </g>
+
+  <!-- Main ramp, lifted off the tray -->
+  <g stroke="#32372e" stroke-width="1.15" stroke-linejoin="round">
+    <path d="m115 104 207 83 82-47v12l-82 47-207-83z" fill="#c4b084"/>
+    <path d="m115 104 207 83v12l-207-83z" fill="url(#grain)"/>
+    <path d="m115 104 81-47 208 83-82 47z" fill="url(#face)"/>
+    <g clip-path="url(#ramp)" stroke="none">
+      <path d="m142 117 91-53 15 6-91 53zm41 17 91-53 15 6-91 53zm41 17 91-53 15 6-91 53zm41 17 91-53 15 6-91 53zm41 17 91-53 15 6-91 53z" fill="#a58850" opacity=".61"/>
+      <path d="m137 117 91-53m-50 70 91-53m-50 70 91-53m-50 70 91-53m-50 70 91-53" fill="none" stroke="#7d653a" stroke-width=".65" opacity=".66"/>
+    </g>
+    <path d="m196 57 208 83 0-7-208-83-81 47v7l81-47z" fill="#e1d3ae"/>
+    <path d="m196 50 0 7 208 83 0-7z" fill="#dfcfaa"/>
+    <path d="m115 104 207 83v-7l-207-83z" fill="#eae0c3"/>
+    <path d="m322 180 82-47m-82 54 0 12m-13-14-183-73m214 74 58-33" fill="none" stroke-width=".75" opacity=".72"/>
+  </g>
+
+  <!-- Felt stop, displayed separately from the tray -->
+  <g stroke="#483d29" stroke-width="1.1" stroke-linejoin="round">
+    <path d="m370 201 24-14 87 23-24 14v8l-87-23z" fill="#b99b5f"/>
+    <path d="m457 224 24-14v8l-24 14z" fill="#a48243"/>
+    <path d="m370 201 24-14 87 23-24 14z" fill="#ddc48a"/>
+    <path d="m370 201 24-14 87 23-24 14z" fill="url(#felt)" stroke="none"/>
+    <path d="m374 204 80 21" fill="none" stroke-width=".7" opacity=".8"/>
+  </g>
+
+  <!-- Felt moons -->
+  <g fill="#dac293" stroke="#6b5737" stroke-width="1.15">
+    <g transform="translate(263 84) rotate(-12)">
+      <path d="M8-16A17 18 0 1 0 15 12 14 15 0 0 1 8-16z" transform="translate(2 3)" fill="#bca168"/>
+      <path d="M8-16A17 18 0 1 0 15 12 14 15 0 0 1 8-16z"/>
+      <path d="M8-16A17 18 0 1 0 15 12 14 15 0 0 1 8-16z" fill="url(#felt)" stroke="none"/>
+      <path d="M-9 5c-2-6 1-12 5-15" fill="none" stroke-width=".7"/>
+    </g>
+    <g transform="translate(126 181) rotate(-17) scale(.78)">
+      <path d="M8-16A17 18 0 1 0 15 12 14 15 0 0 1 8-16z" transform="translate(2 3)" fill="#bca168"/>
+      <path d="M8-16A17 18 0 1 0 15 12 14 15 0 0 1 8-16z"/>
+      <path d="M8-16A17 18 0 1 0 15 12 14 15 0 0 1 8-16z" fill="url(#felt)" stroke="none"/>
+    </g>
+  </g>
+
+  <!-- Technical callouts -->
+  <g fill="none" stroke="#7b5b2a" stroke-width="1">
+    <path d="M74 108h26V72h38l45 48m335 159h-20l-36-55M153 304h35l55-36"/>
+    <path d="M252 84v-8h46m-154 108 25 8" stroke-dasharray="2 3" opacity=".75"/>
+    <circle cx="183" cy="120" r="2.5" fill="#f5ebd0"/>
+    <circle cx="462" cy="224" r="2.5" fill="#f5ebd0"/>
+    <circle cx="243" cy="268" r="2.5" fill="#f5ebd0"/>
+  </g>
+  <g fill="#f6edd8" stroke="#8d6d3c" stroke-width="1">
+    <circle cx="61" cy="108" r="13"/>
+    <circle cx="531" cy="279" r="13"/>
+    <circle cx="140" cy="304" r="13"/>
+  </g>
+  <g fill="#6c4e25" font-family="monospace" font-size="11" font-weight="bold" text-anchor="middle">
+    <text x="61" y="112">01</text>
+    <text x="531" y="283">02</text>
+    <text x="140" y="308">03</text>
+  </g>
+  <g fill="#806b46" font-family="monospace" font-size="8" letter-spacing="1.4" opacity=".9">
+    <text x="41" y="346">ISOMETRIC</text>
+    <text x="432" y="346">EXPLODED VIEW</text>
+  </g>
+</svg>
