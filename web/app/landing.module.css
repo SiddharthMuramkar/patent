@@ -43,7 +43,7 @@
 .brandAccent { margin-inline-start: .15em; color: var(--brass); }
 .nav { display: flex; flex-wrap: wrap; justify-content: center; gap: .35rem clamp(1.25rem, 3vw, 2.65rem); }
 .nav a,
-.footer > a:last-child {
+.backToTop {
   display: inline-flex;
   align-items: center;
   min-block-size: 2.75rem;
@@ -54,7 +54,7 @@
   transition: color .16s ease;
 }
 .nav a:hover,
-.footer > a:last-child:hover { color: var(--ink); text-decoration: underline; }
+.backToTop:hover { color: var(--ink); text-decoration: underline; }
 .ownerLink,
 .primary,
 .secondary,
@@ -404,9 +404,30 @@
   gap: 1rem 1.25rem;
   padding-block: 2rem;
 }
-.footer p { color: var(--muted); font-size: .82rem; text-align: center; }
-.footer > a:last-child { justify-self: end; column-gap: .45rem; }
-.footer > a:last-child span { color: var(--brass); }
+.footerNote,
+.footerContact { color: var(--muted); font-size: .82rem; text-align: center; min-inline-size: 0; }
+.backToTop { justify-self: end; column-gap: .45rem; }
+.backToTop span { color: var(--brass); }
+.footerContact {
+  grid-column: 1 / -1;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--rule);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.footerContact a {
+  color: var(--ink);
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: var(--brass);
+  text-underline-offset: .18em;
+  border-radius: .15rem;
+  transition: color .16s ease, text-decoration-color .16s ease;
+}
+.footerContact a:hover {
+  color: var(--brass);
+  text-decoration-color: currentColor;
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .ownerLink .arrow, .primary .arrow, .secondary .arrow, .gateButton .arrow { transition: translate .17s ease; }
@@ -434,8 +455,9 @@
   .method .eyebrow { margin-block-end: 1rem; }
   .gate { grid-template-columns: minmax(0, 1fr); }
   .footer { grid-template-columns: 1fr auto; padding-block: 1.35rem; }
-  .footer p { grid-row: 2; grid-column: 1 / -1; text-align: start; }
-  .footer a:last-child { grid-row: 1; grid-column: 2; }
+  .footerNote { grid-row: 2; grid-column: 1 / -1; text-align: start; }
+  .footerContact { grid-row: 3; grid-column: 1 / -1; text-align: start; }
+  .backToTop { grid-row: 1; grid-column: 2; }
 }
 
 @media (max-width: 35rem) {
