@@ -248,7 +248,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON search.odp_key_locks TO search_worker;
 -- Ledger, submissions/fees, artifacts, India Form 3 counterparts and
 -- ephemeral critique/FTO prior-art extraction review queue.
 -- ---------------------------------------------------------------------------
-CREATE TABLE patent.litigation_holds (
+CREATE TABLE patent.search_litigation_holds (
     hold_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL REFERENCES patent.tenants (tenant_id),
     matter_id uuid,
@@ -265,8 +265,8 @@ CREATE TABLE patent.litigation_holds (
     ),
     CHECK (released_at IS NULL OR released_at >= activated_at)
 );
-CREATE UNIQUE INDEX litigation_holds_one_active
-    ON patent.litigation_holds (tenant_id, COALESCE(matter_id, '00000000-0000-0000-0000-000000000000'::uuid))
+CREATE UNIQUE INDEX search_litigation_holds_one_active
+    ON patent.search_litigation_holds (tenant_id, COALESCE(matter_id, '00000000-0000-0000-0000-000000000000'::uuid))
     WHERE released_at IS NULL;
 
 CREATE TABLE patent.matter_export_posture (
@@ -433,7 +433,7 @@ CREATE TABLE patent.ephemeral_review_outputs (
     CHECK (purged_at IS NOT NULL OR char_length(btrim(prose)) > 0)
 );
 
-CREATE TABLE patent.prior_art_review_queue (
+CREATE TABLE patent.ids_prior_art_review_queue (
     queue_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL REFERENCES patent.tenants (tenant_id),
     matter_id uuid NOT NULL REFERENCES patent.matters (matter_id),
@@ -448,8 +448,8 @@ CREATE TABLE patent.prior_art_review_queue (
     UNIQUE (tenant_id, matter_id, normalized_identifier)
 );
 
-ALTER TABLE patent.litigation_holds ENABLE ROW LEVEL SECURITY;
-ALTER TABLE patent.litigation_holds FORCE ROW LEVEL SECURITY;
+ALTER TABLE patent.search_litigation_holds ENABLE ROW LEVEL SECURITY;
+ALTER TABLE patent.search_litigation_holds FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.matter_export_posture ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.matter_export_posture FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.ids_references ENABLE ROW LEVEL SECURITY;
@@ -466,27 +466,27 @@ ALTER TABLE patent.ids_foreign_counterparts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.ids_foreign_counterparts FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.ephemeral_review_outputs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.ephemeral_review_outputs FORCE ROW LEVEL SECURITY;
-ALTER TABLE patent.prior_art_review_queue ENABLE ROW LEVEL SECURITY;
-ALTER TABLE patent.prior_art_review_queue FORCE ROW LEVEL SECURITY;
+ALTER TABLE patent.ids_prior_art_review_queue ENABLE ROW LEVEL SECURITY;
+ALTER TABLE patent.ids_prior_art_review_queue FORCE ROW LEVEL SECURITY;
 
-CREATE POLICY litigation_holds_owner ON patent.litigation_holds
+CREATE POLICY search_litigation_holds_owner ON patent.search_litigation_holds
     FOR ALL TO PUBLIC
     USING (current_user = 'patent_schema')
     WITH CHECK (current_user = 'patent_schema');
-CREATE POLICY litigation_holds_tenant_read ON patent.litigation_holds
+CREATE POLICY search_litigation_holds_tenant_read ON patent.search_litigation_holds
     FOR SELECT TO PUBLIC
     USING (
         tenant_id = patent.app_tenant_id()
         AND (
             EXISTS (
                 SELECT 1 FROM patent.tenant_members tm
-                 WHERE tm.tenant_id = litigation_holds.tenant_id
+                 WHERE tm.tenant_id = search_litigation_holds.tenant_id
                    AND tm.user_id = patent.app_user_id() AND tm.revoked_at IS NULL
             )
             OR (matter_id IS NOT NULL AND EXISTS (
                 SELECT 1 FROM patent.matter_members mm
-                 WHERE mm.matter_id = litigation_holds.matter_id
-                   AND mm.tenant_id = litigation_holds.tenant_id
+                 WHERE mm.matter_id = search_litigation_holds.matter_id
+                   AND mm.tenant_id = search_litigation_holds.tenant_id
                    AND mm.user_id = patent.app_user_id() AND mm.revoked_at IS NULL
             ))
         )
@@ -677,18 +677,18 @@ CREATE POLICY ephemeral_review_outputs_member_insert ON patent.ephemeral_review_
         )
     );
 
-CREATE POLICY prior_art_review_queue_owner ON patent.prior_art_review_queue
+CREATE POLICY ids_prior_art_review_queue_owner ON patent.ids_prior_art_review_queue
     FOR ALL TO PUBLIC
     USING (current_user = 'patent_schema')
     WITH CHECK (current_user = 'patent_schema');
-CREATE POLICY prior_art_review_queue_member ON patent.prior_art_review_queue
+CREATE POLICY ids_prior_art_review_queue_member ON patent.ids_prior_art_review_queue
     FOR ALL TO PUBLIC
     USING (
         tenant_id = patent.app_tenant_id()
         AND EXISTS (
             SELECT 1 FROM patent.matter_members mm
-             WHERE mm.matter_id = prior_art_review_queue.matter_id
-               AND mm.tenant_id = prior_art_review_queue.tenant_id
+             WHERE mm.matter_id = ids_prior_art_review_queue.matter_id
+               AND mm.tenant_id = ids_prior_art_review_queue.tenant_id
                AND mm.user_id = patent.app_user_id() AND mm.revoked_at IS NULL
         )
     )
@@ -696,8 +696,8 @@ CREATE POLICY prior_art_review_queue_member ON patent.prior_art_review_queue
         tenant_id = patent.app_tenant_id()
         AND EXISTS (
             SELECT 1 FROM patent.matter_members mm
-             WHERE mm.matter_id = prior_art_review_queue.matter_id
-               AND mm.tenant_id = prior_art_review_queue.tenant_id
+             WHERE mm.matter_id = ids_prior_art_review_queue.matter_id
+               AND mm.tenant_id = ids_prior_art_review_queue.tenant_id
                AND mm.user_id = patent.app_user_id() AND mm.revoked_at IS NULL
         )
     );
@@ -771,7 +771,7 @@ BEGIN
         RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
     END IF;
     BEGIN
-        INSERT INTO patent.litigation_holds
+        INSERT INTO patent.search_litigation_holds
             (hold_id, tenant_id, matter_id, reason, activated_by_user_id, activated_at)
         VALUES (v_hold, v_tenant, p_matter, btrim(p_reason), v_actor, p_now);
     EXCEPTION WHEN unique_violation THEN
@@ -820,7 +820,7 @@ BEGIN
         RAISE EXCEPTION 'tenant_not_found' USING ERRCODE = 'P0002';
     END IF;
     SELECT matter_id, activated_at INTO v_matter_id
-      FROM patent.litigation_holds
+      FROM patent.search_litigation_holds
      WHERE hold_id = p_hold AND tenant_id = v_tenant AND released_at IS NULL;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'litigation_hold_not_found' USING ERRCODE = 'P0002';
@@ -848,7 +848,7 @@ BEGIN
     IF NOT v_authorized THEN
         RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
     END IF;
-    UPDATE patent.litigation_holds
+    UPDATE patent.search_litigation_holds
        SET released_by_user_id = v_actor, released_at = p_now, release_reason = btrim(p_reason)
      WHERE hold_id = p_hold AND tenant_id = v_tenant AND released_at IS NULL;
     INSERT INTO patent.audit_events
@@ -1087,7 +1087,7 @@ BEGIN
          WHERE candidate_id = p_candidate_id AND tenant_id = v_tenant AND matter_id = p_matter;
     END IF;
     IF v_queue IS NOT NULL THEN
-        UPDATE patent.prior_art_review_queue
+        UPDATE patent.ids_prior_art_review_queue
            SET status = 'promoted', updated_at = p_now
          WHERE queue_id = v_queue AND tenant_id = v_tenant AND matter_id = p_matter;
     END IF;
@@ -1159,7 +1159,7 @@ BEGIN
         RETURN false;
     END IF;
     IF EXISTS (
-        SELECT 1 FROM patent.litigation_holds lh
+        SELECT 1 FROM patent.search_litigation_holds lh
          WHERE lh.tenant_id = v_tenant AND lh.released_at IS NULL
            AND (lh.matter_id IS NULL OR lh.matter_id = v_matter)
     ) THEN
@@ -1171,7 +1171,7 @@ BEGIN
             IF char_length(v_identifier) >= 3 THEN
                 v_normalized := upper(regexp_replace(v_identifier, '[^A-Za-z0-9]', '', 'g'));
                 IF char_length(v_normalized) >= 1 THEN
-                    INSERT INTO patent.prior_art_review_queue
+                    INSERT INTO patent.ids_prior_art_review_queue
                         (queue_id, tenant_id, matter_id, identifier, normalized_identifier,
                          source_kind, source_output_id, status, created_at, updated_at)
                     VALUES
@@ -1252,7 +1252,7 @@ BEGIN
     DELETE FROM search.search_hits h
      WHERE h.expires_at <= p_now
        AND NOT EXISTS (
-           SELECT 1 FROM patent.litigation_holds lh
+           SELECT 1 FROM patent.search_litigation_holds lh
             WHERE lh.tenant_id = h.tenant_id AND lh.released_at IS NULL
               AND (lh.matter_id IS NULL OR lh.matter_id = h.matter_id)
        );
@@ -1279,14 +1279,14 @@ GRANT EXECUTE ON FUNCTION search.export_clearance(uuid, uuid, timestamptz) TO se
 GRANT EXECUTE ON FUNCTION search.purge_expired_hits(timestamptz) TO search_worker;
 
 -- Runtime table privileges on the patent side (no DELETE/TRUNCATE/TRIGGER grants).
-GRANT SELECT ON patent.litigation_holds TO patent_web;
+GRANT SELECT ON patent.search_litigation_holds TO patent_web;
 GRANT SELECT, INSERT, UPDATE ON
     patent.matter_export_posture,
     patent.ids_submissions,
     patent.ids_submission_items,
     patent.filing_package_artifacts,
     patent.ids_foreign_counterparts,
-    patent.prior_art_review_queue
+    patent.ids_prior_art_review_queue
 TO patent_web;
 GRANT SELECT, INSERT ON patent.ephemeral_review_outputs TO patent_web;
 GRANT SELECT ON patent.ids_references, patent.ids_promotion_events TO patent_web;

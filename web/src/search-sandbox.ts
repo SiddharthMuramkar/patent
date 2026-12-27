@@ -1198,7 +1198,7 @@ export function makeSearchGovernanceOperations(
           const rows = await client.query(
             `SELECT hold_id, matter_id, reason, activated_by_user_id, activated_at,
                     released_by_user_id, released_at, release_reason
-               FROM patent.litigation_holds ORDER BY activated_at, hold_id`,
+               FROM patent.search_litigation_holds ORDER BY activated_at, hold_id`,
           );
           return rows.rows.map((row) => ({
             holdId: row.hold_id,

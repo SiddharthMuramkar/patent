@@ -948,7 +948,7 @@ export function makeIdsLedgerOperations(
           for (const identifier of identifiers) {
             const normalized = normalizePriorArtIdentifier(identifier);
             const inserted = await client.query<{ queue_id: string }>(
-              `INSERT INTO patent.prior_art_review_queue
+              `INSERT INTO patent.ids_prior_art_review_queue
                  (queue_id, tenant_id, matter_id, identifier, normalized_identifier, source_kind,
                   source_output_id, status, created_at, updated_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending_review', $8, $8)
@@ -963,7 +963,7 @@ export function makeIdsLedgerOperations(
               queueRows.push({ queueId: inserted.rows[0].queue_id, identifier, normalizedIdentifier: normalized, status: "pending_review" });
             } else {
               const existing = await client.query<{ queue_id: string; identifier: string; status: string }>(
-                `SELECT queue_id, identifier, status FROM patent.prior_art_review_queue
+                `SELECT queue_id, identifier, status FROM patent.ids_prior_art_review_queue
                   WHERE tenant_id = $1 AND matter_id = $2 AND normalized_identifier = $3`,
                 [auth.tenantId, matterId, normalized],
               );
@@ -1034,7 +1034,7 @@ export function makeIdsLedgerOperations(
           const result = await client.query(
             `SELECT queue_id, identifier, normalized_identifier, source_kind, source_output_id,
                     status, created_at, updated_at
-               FROM patent.prior_art_review_queue
+               FROM patent.ids_prior_art_review_queue
               WHERE matter_id = $1 ORDER BY created_at, normalized_identifier`,
             [matterId],
           );
