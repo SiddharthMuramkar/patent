@@ -1,7 +1,7 @@
 """Content-free DBOS-style docket sweep worker.
 
 The sweep runs every 5 minutes, catches up on worker startup, claims docket
-commands through ``patent.workflow_commands`` with ``SKIP LOCKED``, guards each
+commands through ``patent.docket_workflow_commands`` with ``SKIP LOCKED``, guards each
 application with a transaction-scoped advisory lock, emits content-free
 notifications and delivers the transactional outbox. It makes zero LLM calls.
 """
@@ -363,18 +363,18 @@ def process_application(
         }
 
 
-def claim_workflow_commands(conn: Any, now: datetime, limit: int = 50) -> list[dict[str, Any]]:
+def claim_docket_workflow_commands(conn: Any, now: datetime, limit: int = 50) -> list[dict[str, Any]]:
     at = utc_now(now)
     with conn.transaction():
         rows = conn.execute(
             """WITH candidate AS (
-                   SELECT command_id FROM patent.workflow_commands
+                   SELECT command_id FROM patent.docket_workflow_commands
                     WHERE status = 'queued' AND available_at <= %s
                     ORDER BY created_at, command_id
                     FOR UPDATE SKIP LOCKED
                     LIMIT %s
                )
-               UPDATE patent.workflow_commands c
+               UPDATE patent.docket_workflow_commands c
                   SET status = 'running', attempts = c.attempts + 1,
                       lease_token = gen_random_uuid(), lease_until = %s,
                       updated_at = %s
@@ -398,7 +398,7 @@ def finish_workflow_command(
     at = utc_now(now)
     with conn.transaction():
         conn.execute(
-            """UPDATE patent.workflow_commands
+            """UPDATE patent.docket_workflow_commands
                   SET status = %s, last_error_code = %s, lease_token = NULL, lease_until = NULL,
                       available_at = COALESCE(%s, available_at), updated_at = %s
                 WHERE command_id = %s""",
@@ -577,7 +577,7 @@ def docket_sweep(
         gap = None
     catch_up = bool(startup) or heartbeat is None or stale_catch_up
 
-    commands = claim_workflow_commands(conn, at, max_commands)
+    commands = claim_docket_workflow_commands(conn, at, max_commands)
     commands_succeeded = 0
     commands_failed = 0
     command_processed = 0

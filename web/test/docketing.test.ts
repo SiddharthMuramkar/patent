@@ -185,7 +185,7 @@ test("phase 3 docketing state machine, catalogs, authority and annuity engine", 
       /append_only_table|denied|permission/i,
     );
     const commandRows = await withRuntime(web, { tenantId: inventorTenantId, userId: inventor.id!, now: clock }, async (client) => {
-      const res = await client.query("SELECT command_key, command_type FROM patent.workflow_commands WHERE matter_id = $1", [inventorMatterId]);
+      const res = await client.query("SELECT command_key, command_type FROM patent.docket_workflow_commands WHERE matter_id = $1", [inventorMatterId]);
       return res.rows;
     });
     assert.ok(commandRows.some((row: any) => row.command_key.startsWith(`${inventorMatterId}:docket:`) && row.command_type === "docket.process_application"));

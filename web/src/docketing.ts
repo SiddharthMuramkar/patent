@@ -677,7 +677,7 @@ export function makeDocketingOperations(pool: Pool, readIdentity: ReadIdentity, 
     const commandId = randomUUID();
     const key = `${input.matterId}:docket:${commandId}`;
     await client.query(
-      `INSERT INTO patent.workflow_commands
+      `INSERT INTO patent.docket_workflow_commands
          (command_id, tenant_id, matter_id, command_key, command_type, payload, status, attempts,
           available_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, 'queued', 0, $7, $7, $7)`,

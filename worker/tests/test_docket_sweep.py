@@ -70,7 +70,7 @@ class DocketSweepTests(unittest.TestCase):
         # Isolate each test from previously seeded operational rows in the shared test DB.
         self.admin.execute("UPDATE patent.deadline_instances SET status = 'superseded' WHERE status IN ('armed', 'overdue', 'provisional')")
         self.admin.execute("UPDATE patent.deadline_notification SET status = 'sent' WHERE status IN ('pending', 'batched')")
-        self.admin.execute("DELETE FROM patent.workflow_commands")
+        self.admin.execute("DELETE FROM patent.docket_workflow_commands")
 
     def seed_application(self, *, now: datetime, assignee: str | None = None) -> dict[str, str]:
         tenant_id = str(uuid4())
@@ -180,7 +180,7 @@ class DocketSweepTests(unittest.TestCase):
         command_id = str(uuid4())
         key = f"{seeded['matter_id']}:docket:{command_id}"
         self.admin.execute(
-            """INSERT INTO patent.workflow_commands
+            """INSERT INTO patent.docket_workflow_commands
                  (command_id, tenant_id, matter_id, command_key, command_type, payload, status,
                   attempts, available_at, created_at, updated_at)
                VALUES (%s, %s, %s, %s, 'docket.process_application', %s, 'queued', 0, %s, %s, %s)""",
@@ -232,7 +232,7 @@ class DocketSweepTests(unittest.TestCase):
             self.assertTrue(first["catchUp"])
             self.assertEqual(first["commandsClaimed"], 1)
             command = self.admin.execute(
-                "SELECT status, last_error_code, attempts, available_at FROM patent.workflow_commands WHERE command_id = %s",
+                "SELECT status, last_error_code, attempts, available_at FROM patent.docket_workflow_commands WHERE command_id = %s",
                 (command_id,),
             ).fetchone()
             self.assertEqual(command["status"], "queued")
@@ -280,7 +280,7 @@ class DocketSweepTests(unittest.TestCase):
         self.assertTrue(second["ran"])
         self.assertEqual(second["commandsSucceeded"], 1)
         command = self.admin.execute(
-            "SELECT status, last_error_code FROM patent.workflow_commands WHERE command_id = %s",
+            "SELECT status, last_error_code FROM patent.docket_workflow_commands WHERE command_id = %s",
             (command_id,),
         ).fetchone()
         self.assertEqual(command["status"], "succeeded")

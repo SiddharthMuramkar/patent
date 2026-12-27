@@ -413,7 +413,7 @@ CREATE TABLE patent.notification_contacts (
 -- ---------------------------------------------------------------------------
 -- Workflow command outbox, notification outbox and sweep health.
 -- ---------------------------------------------------------------------------
-CREATE TABLE patent.workflow_commands (
+CREATE TABLE patent.docket_workflow_commands (
     command_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL REFERENCES patent.tenants (tenant_id),
     matter_id uuid NOT NULL REFERENCES patent.matters (matter_id) ON DELETE CASCADE,
@@ -429,8 +429,8 @@ CREATE TABLE patent.workflow_commands (
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL
 );
-CREATE INDEX workflow_commands_pending
-    ON patent.workflow_commands (status, available_at, created_at, command_id);
+CREATE INDEX docket_workflow_commands_pending
+    ON patent.docket_workflow_commands (status, available_at, created_at, command_id);
 
 CREATE TABLE patent.deadline_notification (
     notification_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -977,8 +977,8 @@ ALTER TABLE patent.late_filing_evidence ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.late_filing_evidence FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.notification_contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.notification_contacts FORCE ROW LEVEL SECURITY;
-ALTER TABLE patent.workflow_commands ENABLE ROW LEVEL SECURITY;
-ALTER TABLE patent.workflow_commands FORCE ROW LEVEL SECURITY;
+ALTER TABLE patent.docket_workflow_commands ENABLE ROW LEVEL SECURITY;
+ALTER TABLE patent.docket_workflow_commands FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.deadline_notification ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.deadline_notification FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.docket_sweep_heartbeat ENABLE ROW LEVEL SECURITY;
@@ -1139,11 +1139,11 @@ CREATE POLICY notification_contacts_schema_read ON patent.notification_contacts
 CREATE POLICY notification_contacts_worker ON patent.notification_contacts
     FOR SELECT TO patent_worker USING (current_user = 'patent_worker');
 
-CREATE POLICY workflow_commands_isolation ON patent.workflow_commands
+CREATE POLICY docket_workflow_commands_isolation ON patent.docket_workflow_commands
     FOR ALL TO patent_web
     USING (tenant_id = patent.app_tenant_id())
     WITH CHECK (tenant_id = patent.app_tenant_id() AND patent.docket_can_write_matter(tenant_id, matter_id));
-CREATE POLICY workflow_commands_worker ON patent.workflow_commands
+CREATE POLICY docket_workflow_commands_worker ON patent.docket_workflow_commands
     FOR ALL TO patent_worker USING (current_user = 'patent_worker') WITH CHECK (current_user = 'patent_worker');
 
 CREATE POLICY deadline_notification_isolation ON patent.deadline_notification
@@ -1489,7 +1489,7 @@ GRANT SELECT ON patent.patent_families, patent.applications, patent.docket_event
       patent.deadline_instances, patent.deadline_actions, patent.internal_reminders,
       patent.docket_authority_actions, patent.missed_deadline_incidents,
       patent.incident_remediation_items, patent.incident_resolutions, patent.late_filing_evidence,
-      patent.notification_contacts, patent.workflow_commands, patent.deadline_notification,
+      patent.notification_contacts, patent.docket_workflow_commands, patent.deadline_notification,
       patent.docket_sweep_heartbeat, patent.docket_sweep_alert, patent.enterprise_entitlements,
       patent.enterprise_gate_override_actions, patent.enterprise_governance_audit,
       patent.legal_clause_acceptances, patent.shared_domains, patent.shared_domain_organizations,
@@ -1499,7 +1499,7 @@ GRANT SELECT ON patent.patent_families, patent.applications, patent.docket_event
    TO patent_web;
 
 GRANT SELECT ON patent.applications, patent.deadline_instances, patent.deadline_notification,
-      patent.workflow_commands, patent.docket_sweep_heartbeat, patent.docket_sweep_alert,
+      patent.docket_workflow_commands, patent.docket_sweep_heartbeat, patent.docket_sweep_alert,
       patent.notification_contacts, patent.enterprise_entitlements, patent.siem_events
    TO patent_worker;
 
@@ -1567,9 +1567,9 @@ GRANT UPDATE (email, updated_at) ON patent.notification_contacts TO patent_web;
 
 GRANT INSERT (command_id, tenant_id, matter_id, command_key, command_type, payload, status,
       attempts, available_at, created_at, updated_at)
-   ON patent.workflow_commands TO patent_web;
+   ON patent.docket_workflow_commands TO patent_web;
 GRANT UPDATE (status, attempts, lease_token, lease_until, available_at, last_error_code, updated_at)
-   ON patent.workflow_commands TO patent_web, patent_worker;
+   ON patent.docket_workflow_commands TO patent_web, patent_worker;
 
 GRANT INSERT (notification_id, tenant_id, matter_id, application_id, deadline_instance_id,
       channel, recipient_role, recipient_user_id, recipient_email, bucket, alert_type,
