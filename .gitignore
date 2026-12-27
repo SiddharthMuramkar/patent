@@ -1,6 +1,9 @@
 # Local issue archive and research notes
 /.scratch/
 
+# Local git worktrees
+/.worktrees/
+
 # Local credentials
 .env
 .env.*
