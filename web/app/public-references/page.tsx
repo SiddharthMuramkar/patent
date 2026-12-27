@@ -1,20 +1,33 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import { readLookupPolicy } from "../../src/public-reference-approval";
+import { signInPath } from "../../src/studio-paths";
 import { StudioGate, StudioIcon, StudioShell } from "../studio-shell";
 import { readStudioSession } from "../studio-session";
 import { ReferenceLookup } from "./reference-lookup";
 import styles from "./reference-lookup.module.css";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Public references · Patent Studio" };
+export const metadata: Metadata = {
+  title: "Public references · Patent Studio",
+  robots: { index: false, follow: false },
+};
 
 export default async function PublicReferences() {
   const session = await readStudioSession();
-  if (session.state !== "owner") return <StudioGate state={session.state} reference />;
+  if (session.state === "signed-out") {
+    redirect(signInPath());
+  }
+  if (session.state !== "authenticated") {
+    return <StudioGate state={session.state} reference />;
+  }
+  if (!session.isOwner) {
+    return <StudioGate state="restricted" reference />;
+  }
   const enabled = Boolean(readLookupPolicy(session.config.origin));
 
   return (
-    <StudioShell active="references">
+    <StudioShell active="references" user={session.user} showReferences>
       <article className={styles.page}>
         <header className={styles.pageHeader}>
           <p className={styles.overline}><StudioIcon name="references" /> Reference desk / 02</p>
@@ -38,7 +51,7 @@ export default async function PublicReferences() {
             <h2 id="reference-policy">Public material only.</h2>
             <ul>
               <li>Do not enter claims, inventor notes, drawings, drafts, or unpublished or sensitive details.</li>
-              <li>The pilot doesn’t save queries or results. They never feed drafting, evidence, or inventor answers.</li>
+              <li>Queries and results are never saved or fed into drafting, evidence, or inventor answers.</li>
               <li>Clearing this view does not control Parallel’s retention.</li>
             </ul>
           </aside>

@@ -365,7 +365,7 @@ export function Pilot({ projectId, initialJobId, liveRequestKiB }: {
     <div className={`pilot-workspace ${styles.workspace}`}>
       <header className={styles.workspaceTitle}>
         <div>
-          <p className={styles.eyebrow}>Private workspace / Owner desk</p>
+          <p className={styles.eyebrow}>Patent Studio / Private workspace</p>
           <h1>Drafting workspace</h1>
           <p className={styles.helper}>Prepare the record, check the evidence, and export the reviewed revision.</p>
         </div>

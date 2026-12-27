@@ -15,7 +15,14 @@ export async function withWorkosRequest(
     const { session, headers } = await authkit(request, { redirectUri: access.redirectUri });
     if (!session.user) return null;
     refreshedCookies = headers.getSetCookie();
-    return { email: session.user.email, emailVerified: session.user.emailVerified && !session.impersonator };
+    return {
+      id: session.user.id,
+      email: session.user.email,
+      emailVerified: session.user.emailVerified && !session.impersonator,
+      firstName: session.user.firstName,
+      lastName: session.user.lastName,
+      profilePictureUrl: session.user.profilePictureUrl,
+    };
   });
   for (const cookie of refreshedCookies) response.headers.append("set-cookie", cookie);
   return response;

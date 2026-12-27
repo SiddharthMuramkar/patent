@@ -28,6 +28,19 @@ test("Public references is disabled without approval; a direct confirmed POST do
   assert.deepEqual(await response.json(), { error: "Public references are disabled." });
 });
 
+test("open self-serve access mode still restricts public references to the verified owner", async () => {
+  const openAccess = { ...access, accessMode: "open" as const };
+  const lookup = makePublicReferenceLookup({
+    access: openAccess,
+    identity: async () => ({ id: "user_01GUEST", email: "member@example.test", emailVerified: true }),
+    policy: () => testPolicy,
+    reserve: async () => assert.fail("non-owner must not charge quota"),
+    send: async () => assert.fail("non-owner must not call Parallel"),
+  });
+  const response = await lookup(request());
+  assert.equal(response.status, 403);
+});
+
 test("one confirmed public query goes unmodified to Parallel; only original-source links come back", async () => {
   const exact = "  NIST thermocouple reference tables · °C  ";
   let sends = 0;

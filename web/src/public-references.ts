@@ -1,4 +1,4 @@
-import { authorizationFailure, type ProjectAccess, type ReadIdentity } from "./access";
+import { ownerAuthorizationFailure, type ProjectAccess, type ReadIdentity } from "./access";
 import { validPublicQuery, type ReferenceHit } from "./public-reference-contract";
 
 export const parallelSearchEndpoint = "https://api.parallel.ai/v1/search";
@@ -82,9 +82,9 @@ export function makePublicReferenceLookup({ access, identity, policy, reserve, s
     try {
       if (!access) return unavailable();
       // This verifies the owner without accepting any project ID in the request.
-      const denied = authorizationFailure(access, await identity(), access.projectId);
+      const denied = ownerAuthorizationFailure(access, await identity());
       if (denied) return reply(denied, { error: denied === 401 ? "Sign in to continue." : "Public references are restricted to the verified owner." });
-      if (request.headers.get("origin") !== access.origin) return reply(403, { error: "Confirm from the pilot site." });
+      if (request.headers.get("origin") !== access.origin) return reply(403, { error: "Confirm from Patent Studio." });
       const approved = policy();
       if (!approved) return disabled();
       if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json" ||

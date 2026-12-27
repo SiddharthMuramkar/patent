@@ -20,9 +20,15 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://patentxts.online"),
   title: "Patent Studio",
   description: "A workspace for evidence-grounded patent drafts. For human review, not for filing.",
-  robots: { index: false, follow: false },
+  openGraph: {
+    title: "Patent Studio — Every paragraph has a source",
+    description: "Turn verbatim claims and inventor-approved evidence into an editable patent draft for human review.",
+    siteName: "Patent Studio",
+    type: "website",
+  },
   icons: { icon: "/studio-mark.svg", apple: "/studio-mark.svg" },
 };
 

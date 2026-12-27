@@ -3,8 +3,20 @@ import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server
 import { isStudioPublicOnly, studioPageRedirect } from "./src/studio-paths";
 import { getWorkosConfig } from "./src/workos-config";
 
-export const config = { matcher: ["/", "/workspace", "/public-references", "/sign-in", "/sign-out", "/callback", "/api/:path*"] };
-const authPages = new Set(["/workspace", "/public-references", "/sign-out"]);
+export const config = {
+  matcher: [
+    "/",
+    "/sign-in",
+    "/sign-up",
+    "/workspace",
+    "/public-references",
+    "/sign-out",
+    "/callback",
+    "/auth/:path*",
+    "/api/:path*",
+  ],
+};
+const authPages = new Set(["/", "/sign-in", "/sign-up", "/workspace", "/public-references", "/sign-out"]);
 
 export async function proxy(request: NextRequest, event: NextFetchEvent) {
   const settings = getWorkosConfig();
@@ -15,10 +27,10 @@ export async function proxy(request: NextRequest, event: NextFetchEvent) {
     if (pageRequest && url.pathname === "/") {
       return NextResponse.rewrite(new URL("/studio-overview", url));
     }
-    if (pageRequest && (authPages.has(url.pathname) || url.pathname === "/sign-in")) {
+    if (pageRequest && (authPages.has(url.pathname) || url.pathname === "/sign-in" || url.pathname === "/sign-up")) {
       return NextResponse.redirect(new URL("/pilot-status", url), { status: 307, headers: { "cache-control": "private, no-store" } });
     }
-    return new NextResponse("The private pilot isn't open on this address.", {
+    return new NextResponse("Patent Studio isn't open on this address.", {
       status: 503, headers: { "cache-control": "private, no-store" },
     });
   }
