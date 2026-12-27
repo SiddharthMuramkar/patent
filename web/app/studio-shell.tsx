@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { UserIdentity } from "../src/access";
 import { signInPath, workspacePath } from "../src/studio-paths";
 import styles from "./studio-shell.module.css";
 
@@ -11,6 +12,19 @@ function Mark() {
       <span>Patent <em>Studio</em></span>
     </a>
   );
+}
+
+export function userDisplayName(user: UserIdentity): string {
+  const full = [user.firstName, user.lastName].filter(Boolean).join(" ").trim();
+  return full || user.email;
+}
+
+export function userInitials(user: UserIdentity): string {
+  const parts = [user.firstName, user.lastName]
+    .filter((part): part is string => Boolean(part && part.trim()))
+    .map((part) => part.trim()[0]?.toUpperCase() ?? "");
+  if (parts.length > 0) return parts.join("").slice(0, 2);
+  return user.email.slice(0, 2).toUpperCase();
 }
 
 export function StudioIcon({ name }: { name: "draft" | "references" | "external" | "lock" | "arrow" | "back" | "exit" }) {
@@ -34,16 +48,47 @@ function SignOut() {
   );
 }
 
+function AccountBadge({ user }: { user: UserIdentity }) {
+  const label = userDisplayName(user);
+  return (
+    <div className={styles.accountBadge} title={user.email}>
+      {user.profilePictureUrl ? (
+        <img
+          src={user.profilePictureUrl}
+          alt=""
+          width="28"
+          height="28"
+          referrerPolicy="no-referrer"
+          className={styles.avatar}
+        />
+      ) : (
+        <span className={styles.initials} aria-hidden="true">{userInitials(user)}</span>
+      )}
+      <span className={styles.accountName}>{label}</span>
+    </div>
+  );
+}
+
 function StudioFooter() {
   return (
     <footer className={styles.footer}>
-      <span>Patent Studio<span className={styles.footerDivider}> / </span>Owner pilot</span>
+      <span>Patent Studio<span className={styles.footerDivider}> / </span>Drafting workspace</span>
       <span>Draft — for review, not for filing</span>
     </footer>
   );
 }
 
-export function StudioShell({ active, children }: { active: View; children: ReactNode }) {
+export function StudioShell({
+  active,
+  user,
+  showReferences = false,
+  children,
+}: {
+  active: View;
+  user?: UserIdentity;
+  showReferences?: boolean;
+  children: ReactNode;
+}) {
   return (
     <>
       <a className="skip-link" href="#studio-content">Skip to content</a>
@@ -52,9 +97,14 @@ export function StudioShell({ active, children }: { active: View; children: Reac
           <Mark />
           <nav className={styles.nav} aria-label="Workspace">
             <a href="/workspace" aria-current={active === "workspace" ? "page" : undefined}><StudioIcon name="draft" />Drafting</a>
-            <a href="/public-references" aria-current={active === "references" ? "page" : undefined}><StudioIcon name="references" />Public references</a>
+            {showReferences && (
+              <a href="/public-references" aria-current={active === "references" ? "page" : undefined}><StudioIcon name="references" />Public references</a>
+            )}
           </nav>
-          <SignOut />
+          <div className={styles.accountGroup}>
+            {user && <AccountBadge user={user} />}
+            <SignOut />
+          </div>
         </div>
       </header>
       <main id="studio-content" className={styles.main}>{children}</main>
@@ -64,30 +114,48 @@ export function StudioShell({ active, children }: { active: View; children: Reac
 }
 
 export function StudioGate({
-  state, job, reference = false,
-}: { state: "signed-out" | "restricted" | "unavailable" | "preview" | "public-only"; job?: string; reference?: boolean }) {
+  state,
+  job,
+  reference = false,
+}: {
+  state: "signed-out" | "unverified" | "restricted" | "unavailable" | "preview" | "public-only";
+  job?: string;
+  reference?: boolean;
+}) {
   const copy = {
     "signed-out": {
+      kicker: reference ? "Reference desk" : "Workspace access",
       title: reference ? "Public references" : "Your drafting workspace.",
       body: reference
-        ? "Sign in as the pilot owner to review public technical references, separately from drafting."
-        : "Sign in with your invited account to prepare, trace, and review your patent drafts.",
+        ? "Sign in to review public technical references, separately from drafting."
+        : "Sign in with Google or email to prepare, trace, and review your patent drafts.",
+    },
+    unverified: {
+      kicker: "Email verification required",
+      title: "Verify your email.",
+      body: "Confirm your email address in your inbox, then sign in again to open your private drafting workspace.",
     },
     restricted: {
-      title: "Access is restricted.",
-      body: "Only the verified owner can enter this pilot. Sign out before trying a different account.",
+      kicker: reference ? "Owner desk" : "Access notice",
+      title: reference ? "Reference desk is owner-only." : "Access is restricted.",
+      body: reference
+        ? "Public reference search is currently limited to the workspace owner. Your drafting workspace is ready to use."
+        : "This account does not have access to this workspace. Sign out to switch accounts.",
     },
     "public-only": {
-      title: "Private pilot.",
-      body: "You’re on the public Patent Studio site. Owner sign-in and drafting are not open here yet.",
+      kicker: "Overview address",
+      title: "Patent Studio.",
+      body: "You’re viewing the public Patent Studio overview. Sign in at patentxts.online to open your drafting workspace.",
     },
     preview: {
+      kicker: "Preview build",
       title: "Design preview.",
-      body: "This preview shows the public site. The private workspace opens on the configured release environment.",
+      body: "This preview shows the public site. Interactive authentication runs on the configured production environment.",
     },
     unavailable: {
+      kicker: "Temporarily unavailable",
       title: "Sign-in unavailable.",
-      body: "The private workspace can’t open right now. Try again later.",
+      body: "Your workspace can’t open right now. Wait a moment and try again.",
     },
   }[state];
 
@@ -103,17 +171,22 @@ export function StudioGate({
       <main className={styles.gateMain} id="studio-content">
         <section className={styles.gate} aria-labelledby="gate-title">
           <div className={styles.gateContent}>
-            <p className={styles.kicker}><StudioIcon name="lock" /> Owner access only</p>
+            <p className={styles.kicker}><StudioIcon name="lock" /> {copy.kicker}</p>
             <h1 id="gate-title">{copy.title}</h1>
             <p className={styles.gateCopy}>{copy.body}</p>
-            {state === "signed-out" && <a className={styles.primary} href={signInPath(job)}>Continue with WorkOS <StudioIcon name="arrow" /></a>}
-            {state === "restricted" && <SignOut />}
+            {state === "signed-out" && <a className={styles.primary} href={signInPath(job)}>Sign in to Patent Studio <StudioIcon name="arrow" /></a>}
+            {state === "unverified" && <SignOut />}
+            {state === "restricted" && (reference ? (
+              <a className={styles.primary} href="/workspace">Back to drafting <StudioIcon name="arrow" /></a>
+            ) : (
+              <SignOut />
+            ))}
             {(state === "preview" || state === "public-only") && <a className={styles.primary} href="/">Back to overview <StudioIcon name="arrow" /></a>}
             {state === "unavailable" && <a className={styles.primary} href={reference ? "/public-references" : workspacePath(job)}>Try again <StudioIcon name="arrow" /></a>}
-            <p className={styles.pilotNote}>Private pilot · Fictional cases only</p>
+            <p className={styles.pilotNote}>Patent Studio · Drafts for human review</p>
           </div>
           <div className={styles.gatePlate} aria-hidden="true">
-            <div className={styles.plateHeader}><span>STUDIO / OWNER PILOT</span><span>01—A</span></div>
+            <div className={styles.plateHeader}><span>PATENT STUDIO</span><span>01—A</span></div>
             <div className={styles.plateDrawing}>
               <svg viewBox="0 0 244 198" fill="none" focusable="false">
                 <path d="M35 137 122 184 209 137M35 105l87 47 87-47M35 73l87 47 87-47" stroke="#a98d55" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />

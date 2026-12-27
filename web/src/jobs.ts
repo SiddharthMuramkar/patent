@@ -10,9 +10,9 @@ export { jobIdPattern } from "./studio-paths";
 
 const accessErrors = {
   401: "Sign in to continue.",
-  403: "This pilot is only available to the verified owner.",
+  403: "Verify your email to access this workspace.",
   404: "Project or job not found.",
-  503: "The pilot is unavailable.",
+  503: "Patent Studio is temporarily unavailable.",
 } as const;
 
 function reply(body: unknown, status: number): Response {
@@ -54,7 +54,7 @@ export function makeJobOperations(
     async changeEvidence(request: Request, projectId: string, jobId: string): Promise<Response> {
       const denied = await check(projectId);
       if (denied) return denied;
-      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Submit from the pilot site." }, 403);
+      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Submit from Patent Studio." }, 403);
       if (!jobIdPattern.test(jobId)) return reply({ error: accessErrors[404] }, 404);
       const errors: Record<number, string> = {
         400: "Provide valid UTF-8 JSON.",
@@ -78,7 +78,7 @@ export function makeJobOperations(
     async submit(request: Request, projectId: string): Promise<Response> {
       const denied = await check(projectId);
       if (denied) return denied;
-      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Submit from the pilot site." }, 403);
+      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Submit from Patent Studio." }, 403);
       if (!draftProfile) return reply({ error: accessErrors[503] }, 503);
       const result = await readIntake(request);
       if ("error" in result) {
@@ -97,7 +97,7 @@ export function makeJobOperations(
     async resume(request: Request, projectId: string, jobId: string): Promise<Response> {
       const denied = await check(projectId);
       if (denied) return denied;
-      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Resume from the pilot site." }, 403);
+      if (request.headers.get("origin") !== access?.origin) return reply({ error: "Resume from Patent Studio." }, 403);
       if (!jobIdPattern.test(jobId)) return reply({ error: accessErrors[404] }, 404);
       try {
         const store = getStore();

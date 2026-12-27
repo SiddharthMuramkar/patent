@@ -1,4 +1,7 @@
 import Image from "next/image";
+import type { UserIdentity } from "../src/access";
+import { googleAuthPath, signInPath, signUpPath } from "../src/studio-paths";
+import { userDisplayName, userInitials } from "./studio-shell";
 import styles from "./landing.module.css";
 
 const workflow = [
@@ -51,9 +54,17 @@ function Brand() {
   );
 }
 
-export function Landing({ publicOnly = false }: { publicOnly?: boolean }) {
-  const pilotPath = publicOnly ? "/pilot-status" : "/workspace";
-  const pilotAction = publicOnly ? "Pilot status" : "Open workspace";
+export function Landing({
+  publicOnly = false,
+  user,
+}: {
+  publicOnly?: boolean;
+  user?: UserIdentity;
+}) {
+  const signedIn = Boolean(user && !publicOnly);
+  const primaryHref = publicOnly ? "/pilot-status" : signedIn ? "/workspace" : signUpPath();
+  const primaryLabel = publicOnly ? "Studio status" : signedIn ? "Open workspace" : "Get started free";
+
   return (
     <div className={styles.landing}>
       <header className={styles.header}>
@@ -63,27 +74,62 @@ export function Landing({ publicOnly = false }: { publicOnly?: boolean }) {
             <a href="#how-it-works">How it works</a>
             <a href="#sample-evidence">Sample evidence</a>
           </nav>
-          <a href={pilotPath} className={styles.ownerLink}>{publicOnly ? pilotAction : "Owner sign-in"} <Arrow /></a>
+          <div className={styles.headerActions}>
+            {publicOnly ? (
+              <a href="/pilot-status" className={styles.ownerLink}>Studio status <Arrow /></a>
+            ) : signedIn && user ? (
+              <>
+                <span className={styles.userPill} title={user.email}>
+                  {user.profilePictureUrl ? (
+                    <img
+                      src={user.profilePictureUrl}
+                      alt=""
+                      width="24"
+                      height="24"
+                      referrerPolicy="no-referrer"
+                      className={styles.userAvatar}
+                    />
+                  ) : (
+                    <span className={styles.userInitials} aria-hidden="true">{userInitials(user)}</span>
+                  )}
+                  <span className={styles.userLabel}>{userDisplayName(user)}</span>
+                </span>
+                <a href="/workspace" className={styles.headerPrimary}>Workspace <Arrow /></a>
+              </>
+            ) : (
+              <>
+                <a href={signInPath()} className={styles.ownerLink}>Sign in</a>
+                <a href={signUpPath()} className={styles.headerPrimary}>Get started <Arrow /></a>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
       <main className={styles.main}>
         <section className={styles.hero} aria-labelledby="landing-title">
           <div className={styles.heroCopy}>
-            <p className={styles.eyebrow}><span aria-hidden="true" /> The patent drafting workspace</p>
+            <p className={styles.eyebrow}><span aria-hidden="true" /> The patent drafting studio</p>
             <h1 id="landing-title">Every paragraph <em>has a source.</em></h1>
             <p className={styles.heroDescription}>Turn supplied claims and inventor notes into an editable patent specification. See what supports the draft before it leaves your desk.</p>
             <div className={styles.heroActions}>
-              <a href={pilotPath} className={styles.primary}>{pilotAction} <Arrow /></a>
+              <a href={primaryHref} className={styles.primary}>{primaryLabel} <Arrow /></a>
               <a href="#how-it-works" className={styles.secondary}>See the process <Arrow down /></a>
             </div>
-            <p className={styles.heroNote}><span className={styles.statusDot} aria-hidden="true" /> Invite-only pilot <span aria-hidden="true">·</span> Synthetic inputs only</p>
+            <p className={styles.heroNote}>
+              <span className={styles.statusDot} aria-hidden="true" />
+              <span>
+                {signedIn
+                  ? "Signed in · Private isolated workspace"
+                  : "Continue with Google or email · Private workspaces · For human review"}
+              </span>
+            </p>
           </div>
 
           <figure className={styles.plate}>
             <div className={styles.plateTop}>
               <span><span className={styles.plateNumber}>01</span> Illustration plate</span>
-              <span className={styles.plateIndex}><span aria-hidden="true">✦</span> Synthetic exhibit</span>
+              <span className={styles.plateIndex}><span aria-hidden="true">✦</span> Sample exhibit</span>
             </div>
             <Image
               src="/moon-sorter-plate.svg"
@@ -109,7 +155,7 @@ export function Landing({ publicOnly = false }: { publicOnly?: boolean }) {
           <div className={styles.evidenceIntro}>
             <div className={styles.evidenceKicker}><span aria-hidden="true">✦</span> Sample evidence</div>
             <h2 id="evidence-title">Follow the trail.</h2>
-            <p>Illustrative draft · Synthetic case</p>
+            <p>Illustrative draft · Structured claim trace</p>
           </div>
           <ol className={styles.evidenceList}>
             <li className={styles.evidenceStep}>
@@ -150,11 +196,22 @@ export function Landing({ publicOnly = false }: { publicOnly?: boolean }) {
 
         <section className={styles.gate} aria-labelledby="gate-title">
           <div className={styles.gateCopy}>
-            <p className={styles.gateKicker}><span aria-hidden="true">✦</span> Private pilot</p>
+            <p className={styles.gateKicker}><span aria-hidden="true">✦</span> {signedIn ? "Your workspace" : "Open access"}</p>
             <h2 id="gate-title">Review the draft. <em>Keep the trail.</em></h2>
-            <p>{publicOnly ? "The public overview is live. The private drafting pilot is not open on this address yet." : "Invite-only access. Do not enter unpublished invention material."}</p>
+            <p>
+              {publicOnly
+                ? "The public overview is live. Sign in at patentxts.online to open your drafting workspace."
+                : signedIn
+                  ? "Your isolated drafting workspace is ready. Freeze revisions, trace evidence, and export editable DOCX files."
+                  : "Create an account in seconds with Google or email. Drafts are prepared for human review, not for filing."}
+            </p>
           </div>
-          <a href={pilotPath} className={styles.gateButton}>{pilotAction} <Arrow /></a>
+          <div className={styles.gateActions}>
+            <a href={primaryHref} className={styles.gateButton}>{primaryLabel} <Arrow /></a>
+            {!signedIn && !publicOnly && (
+              <a href={googleAuthPath()} className={styles.gateGhost}>Continue with Google <Arrow /></a>
+            )}
+          </div>
         </section>
       </main>
 

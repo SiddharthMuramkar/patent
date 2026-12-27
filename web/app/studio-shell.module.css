@@ -40,6 +40,50 @@
 .nav a[aria-current="page"] { color: var(--ink); border-block-end-color: var(--brass); }
 .nav a:hover, .overviewLink:hover { color: var(--ink); text-decoration: underline; }
 .nav svg, .overviewLink svg, .signOut svg, .kicker svg, .primary svg { flex: none; }
+.accountGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: .65rem;
+  min-inline-size: 0;
+}
+.accountBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .24rem .62rem .24rem .3rem;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  max-inline-size: 14.5rem;
+}
+.avatar {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--rule);
+  flex: none;
+}
+.initials {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: #19251d;
+  color: #e9d6ad;
+  font: 600 .68rem/1 var(--mono);
+  letter-spacing: .04em;
+}
+.accountName {
+  font-size: .82rem;
+  font-weight: 550;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .signOut {
   display: inline-flex;
   align-items: center;
@@ -156,6 +200,8 @@
   .headerInner:has(.nav) .brand { flex-basis: 100%; }
   .nav { flex: 1 1 auto; }
   .nav a { padding-inline: .4rem; }
+  .accountName { display: none; }
+  .accountBadge { padding: .2rem; }
   .gate { display: block; }
   .gatePlate { border-radius: 0 0 1.3rem 1.3rem; }
   .plateDrawing svg { max-block-size: 8.5rem; }

@@ -7,7 +7,7 @@ export async function POST(request: NextRequest) {
   const headers = { "cache-control": "private, no-store" };
   if (!config) return new Response("Sign-in is temporarily unavailable.", { status: 503, headers });
   if (request.headers.get("origin") !== config.origin) {
-    return new Response("Sign out from the pilot site.", { status: 403, headers });
+    return new Response("Sign out from Patent Studio.", { status: 403, headers });
   }
   await signOut({ returnTo: config.origin });
 }

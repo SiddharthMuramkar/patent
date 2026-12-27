@@ -17,7 +17,7 @@ const config: NextConfig = {
     }, {
       // A native same-origin POST needs its Origin for CSRF validation.
       // Keep /callback and its authorization query on no-referrer.
-      source: "/:page(workspace|public-references)",
+      source: "/:page(workspace|public-references|sign-in|sign-up)",
       headers: [{ key: "Referrer-Policy", value: "same-origin" }],
     }];
   },
