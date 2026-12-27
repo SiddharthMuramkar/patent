@@ -14,6 +14,15 @@ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'patent_worker') THEN
         CREATE ROLE patent_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dbos_worker') THEN
+        CREATE ROLE dbos_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'search_worker') THEN
+        CREATE ROLE search_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'drafting_worker') THEN
+        CREATE ROLE drafting_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
     -- Internal NOLOGIN owner of the SECURITY DEFINER ethical-wall evaluator.
     -- BYPASSRLS lets the evaluator read wall/break-glass tables without recursing through RLS.
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'patent_wall_eval') THEN
