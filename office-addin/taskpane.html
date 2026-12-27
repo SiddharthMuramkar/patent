@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' https://appsforoffice.microsoft.com; connect-src 'self' https://api.workos.com; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    />
+    <title>Patent Studio Word Review</title>
+    <link rel="stylesheet" href="taskpane.css" />
+  </head>
+  <body>
+    <header class="pane-header">
+      <h1>Patent Studio Word Review</h1>
+      <p id="host-status" class="status" role="status">Checking Word host…</p>
+      <p id="online-banner" class="banner" role="alert" hidden></p>
+    </header>
+
+    <section id="disclosure" class="disclosure" aria-label="Retention disclosure">
+      <h2>Retention boundary</h2>
+      <p id="disclosure-text">
+        Microsoft 365, OneDrive, and Copilot can retain or copy document content outside Patent Studio's zero data retention (non-ZDR) boundary.
+        The default download target is local disk (local-disk). Downloading to OneDrive/M365 requires explicit acknowledgement.
+      </p>
+      <button id="download-local" type="button">Download word_review.docx to local disk</button>
+      <label class="ack">
+        <input id="ack-remote" type="checkbox" />
+        I understand M365/OneDrive/Copilot is non-ZDR and explicitly choose remote storage.
+      </label>
+      <p id="download-status" class="status" role="status"></p>
+    </section>
+
+    <section id="auth" class="panel">
+      <h2>Sign in</h2>
+      <button id="sign-in" type="button">Sign in with WorkOS AuthKit</button>
+      <p id="auth-status" class="status" role="status"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Findings <span class="readonly">read-only</span></h2>
+      <ul id="findings-list" class="anchored-list"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>Provenance <span class="readonly">read-only</span></h2>
+      <ul id="provenance-list" class="anchored-list"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>Review actions</h2>
+      <button id="refresh-session" type="button">Refresh Findings &amp; Provenance</button>
+      <button id="sync-tracked" type="button">Submit tracked changes</button>
+      <button id="queue-offline" type="button">Queue local edit offline</button>
+      <button id="flush-queue" type="button">Reconnect &amp; sync queue</button>
+      <button id="rebase-local" type="button">Assisted rebase local changes</button>
+      <p id="sync-status" class="status" role="status"></p>
+    </section>
+
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <script src="taskpane.js"></script>
+  </body>
+</html>

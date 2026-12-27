@@ -1,0 +1,56 @@
+{
+  "name": "Patent Studio Word Review",
+  "manifestVersion": "1.0.0.0",
+  "appType": "TaskPaneApp",
+  "hosts": ["Word"],
+  "permissions": "ReadWriteDocument",
+  "minimumRequirementSet": {
+    "name": "WordApi",
+    "version": "1.6"
+  },
+  "supportedHosts": {
+    "windows": "WebView2",
+    "mac": true,
+    "web": true,
+    "officeVersions": ["Microsoft 365 Current Channel", "Word 2024"],
+    "refused": ["Word mobile", "Word on iPad", "Office 2019 perpetual", "Office 2021 perpetual"]
+  },
+  "refusedDocumentStates": [
+    "PASSWORD_PROTECTED",
+    "IRM_PROTECTED",
+    "MACRO_ENABLED",
+    "EMBEDDED_OLE"
+  ],
+  "taskpaneCsp": {
+    "default-src": "'none'",
+    "script-src": "'self' https://appsforoffice.microsoft.com",
+    "connect-src": "'self' https://api.workos.com",
+    "style-src": "'self'",
+    "img-src": "'self' data:",
+    "base-uri": "'none'",
+    "form-action": "'none'",
+    "frame-src": "'none'"
+  },
+  "officeJsCdn": "https://appsforoffice.microsoft.com/lib/1/hosted/office.js",
+  "sideloadReady": true,
+  "centralizedDeploymentReady": true,
+  "appSourceReady": true,
+  "retentionDisclosure": {
+    "m365OneDriveCopilotNonZdr": true,
+    "defaultDownloadTarget": "local-disk",
+    "remoteRequiresExplicitAcknowledgement": true
+  },
+  "auth": {
+    "flow": "WorkOS AuthKit OAuth 2.0 Authorization Code + PKCE (S256)",
+    "dialog": "Office.context.ui.displayDialogAsync",
+    "iframeAllowed": false,
+    "tokenStorage": "memory-only"
+  },
+  "phase3": {
+    "claimEditingWithReFreeze": true,
+    "presenceAndCooperativeLocking": true,
+    "offlineQueueWithAssistedRebase": true,
+    "expandedEditableBlocks": ["description_paragraph", "abstract_paragraph", "claim", "claim_element", "table", "equation", "drawing_anchor"],
+    "bidirectionalCommentWriteback": true
+  }
+}
