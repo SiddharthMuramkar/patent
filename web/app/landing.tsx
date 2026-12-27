@@ -220,7 +220,8 @@ export function Landing({
         <p className={styles.footerNote}>Drafts for review, not for filing.</p>
         <a className={styles.backToTop} href="#landing-title">Back to top <span aria-hidden="true">↑</span></a>
         <p className={styles.footerContact}>
-          Write to us at <a href="mailto:contact@patentxts.online">contact@patentxts.online</a>. Do not email unpublished invention material.
+          Write to us at <a href="mailto:contact@patentxts.online">contact@patentxts.online</a>. Do not email unpublished invention material.{" "}
+          <a href="/privacy">Privacy policy</a>
         </p>
       </footer>
     </div>
