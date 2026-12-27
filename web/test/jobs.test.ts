@@ -243,6 +243,7 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   await schema.query(await readFile(new URL("../../db/migrations/019_inference_gate.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/020_public_reference_quota.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/021_frozen_drafting.sql", import.meta.url), "utf8"));
+  await schema.query(await readFile(new URL("../../db/migrations/022_dual_mode_tenancy.sql", import.meta.url), "utf8"));
   await t.test("the migration, web and worker logins each pass the read-only release permission check", async () => {
     const check = await readFile(new URL("../../db/verify-roles.sql", import.meta.url), "utf8");
     for (const [pool, login] of [[schema, "patent_schema"], [web, "patent_web"], [worker, "patent_worker"]] as const) {

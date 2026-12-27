@@ -3,7 +3,7 @@ import type { UserIdentity } from "../src/access";
 import { signInPath, workspacePath } from "../src/studio-paths";
 import styles from "./studio-shell.module.css";
 
-type View = "workspace" | "references";
+type View = "workspace" | "references" | "compliance";
 
 function Mark() {
   return (
@@ -100,6 +100,7 @@ export function StudioShell({
             {showReferences && (
               <a href="/public-references" aria-current={active === "references" ? "page" : undefined}><StudioIcon name="references" />Public references</a>
             )}
+            <a href="/compliance" aria-current={active === "compliance" ? "page" : undefined}><StudioIcon name="lock" />Compliance</a>
           </nav>
           <div className={styles.accountGroup}>
             {user && <AccountBadge user={user} />}
