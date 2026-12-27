@@ -1,0 +1,26 @@
+.headerInner,
+.policy {
+  inline-size: calc(100% - 2 * var(--page-gutter));
+  max-inline-size: 44rem;
+  margin-inline: auto;
+}
+.headerInner { display: flex; align-items: center; min-block-size: 5rem; }
+
+.policy { padding-block: clamp(2.5rem, 6vw, 4.5rem) 5rem; overflow-wrap: break-word; }
+.policy h1 {
+  font: 500 clamp(2.4rem, 1.8rem + 2.6vw, 3.8rem)/1 var(--display);
+  letter-spacing: -.045em;
+}
+.policy h2 {
+  margin-block: 2.4rem .6rem;
+  font: 600 1.5rem/1.2 var(--display);
+  letter-spacing: -.025em;
+}
+.policy p,
+.policy li { line-height: 1.65; text-wrap: pretty; }
+.policy p + p { margin-block-start: .8rem; }
+.policy ul { display: grid; gap: .6rem; margin: 0; padding-inline-start: 1.15rem; }
+.policy ul + p { margin-block-start: .9rem; }
+.policy li::marker { color: var(--brass); }
+.policy a { text-decoration-color: var(--brass); }
+.policy .updated { margin-block: .9rem 1.6rem; color: var(--muted); font-size: .88rem; }
