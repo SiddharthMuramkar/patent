@@ -294,6 +294,98 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
       }),
     );
 
+    // Same-tenant non-members cannot self-grant matter membership directly.
+    await assert.rejects(
+      withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAssociate.id, now: now() }, async (client) => {
+        await client.query(
+          `INSERT INTO patent.matter_members
+             (member_id, tenant_id, matter_id, user_id, role, is_external_guest, external_tenant_id, granted_by_user_id, created_at)
+           VALUES ($1, $2, $3, $4, $5, false, NULL, $4, $6)`,
+          [randomUUID(), firmBody.tenantId, state.firmMatterId, firmAssociate.id, "matter_lead", now().toISOString()],
+        );
+      }),
+    );
+    const afterSelfGrant = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAssociate.id, now: now() }, async (client) => {
+      return (await client.query("SELECT matter_id FROM patent.matters")).rows;
+    });
+    assert.deepEqual(afterSelfGrant, []);
+
+    // matter_members.tenant_id must match the referenced matter's tenant.
+    await assert.rejects(
+      withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAssociate.id, now: now() }, async (client) => {
+        await client.query(
+          `INSERT INTO patent.matter_members
+             (member_id, tenant_id, matter_id, user_id, role, is_external_guest, external_tenant_id, granted_by_user_id, created_at)
+           VALUES ($1, $2, $3, $4, $5, false, NULL, $4, $6)`,
+          [randomUUID(), firmBody.tenantId, personalMatter.matterId, firmAssociate.id, "guest_reader", now().toISOString()],
+        );
+      }),
+    );
+
+    // Non-creators cannot bootstrap membership into an empty matter.
+    const emptyMatterId = randomUUID();
+    await adminDb.query(
+      `INSERT INTO patent.matters (matter_id, tenant_id, title, owner_user_id, created_by_user_id, created_at, updated_at)
+       VALUES ($1, $2, 'Empty matter', $3, $3, $4, $4)`,
+      [emptyMatterId, firmBody.tenantId, firmOwner.id, now().toISOString()],
+    );
+    await assert.rejects(
+      withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAssociate.id, now: now() }, async (client) => {
+        await client.query(
+          `INSERT INTO patent.matter_members
+             (member_id, tenant_id, matter_id, user_id, role, is_external_guest, external_tenant_id, granted_by_user_id, created_at)
+           VALUES ($1, $2, $3, $4, 'matter_lead', false, NULL, $4, $5)`,
+          [randomUUID(), firmBody.tenantId, emptyMatterId, firmAssociate.id, now().toISOString()],
+        );
+      }),
+    );
+
+    // A same-tenant non-member cannot directly revoke or alter an existing membership row.
+    const ownerMembership = await adminDb.query(
+      "SELECT member_id FROM patent.matter_members WHERE matter_id = $1 AND user_id = $2 AND revoked_at IS NULL",
+      [state.firmMatterId, firmOwner.id],
+    );
+    assert.ok(ownerMembership.rows[0]);
+    let directUpdateRejected = false;
+    try {
+      const updated = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAssociate.id, now: now() }, async (client) => {
+        return (await client.query(
+          "UPDATE patent.matter_members SET revoked_at = $1, revoked_by_user_id = $2, revoke_reason = 'tampered' WHERE member_id = $3",
+          [now().toISOString(), firmAssociate.id, ownerMembership.rows[0].member_id],
+        )) as { rowCount: number | null };
+      });
+      directUpdateRejected = (updated.rowCount ?? 0) === 0;
+    } catch {
+      directUpdateRejected = true;
+    }
+    assert.equal(directUpdateRejected, true);
+    const untouchedMembership = await adminDb.query(
+      "SELECT revoked_at, revoke_reason FROM patent.matter_members WHERE member_id = $1",
+      [ownerMembership.rows[0].member_id],
+    );
+    assert.deepEqual(untouchedMembership.rows, [{ revoked_at: null, revoke_reason: null }]);
+
+    // Self-creator bootstrap still works for an ordinary tenant member creating their own matter.
+    const associateMatter = await asUser(firmAssociate, () => ops.createMatter({ title: "Associate created matter" }));
+    assert.equal(associateMatter.status, 201);
+    const associateMatterBody = await json(associateMatter);
+    assert.equal((await asUser(firmAssociate, () => ops.getMatter(associateMatterBody.matterId))).status, 200);
+
+    // tenant_info is limited to the caller's own active tenant context.
+    const tenantInfoOwn = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmOwner.id, now: now() }, async (client) => {
+      return (await client.query("SELECT tenant_kind, personal_owner_user_id FROM patent.tenant_info($1)", [firmBody.tenantId])).rows;
+    });
+    assert.deepEqual(tenantInfoOwn, [{ tenant_kind: "firm", personal_owner_user_id: null }]);
+    const tenantInfoCross = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmOwner.id, now: now() }, async (client) => {
+      return (await client.query("SELECT tenant_kind, personal_owner_user_id FROM patent.tenant_info($1)", [personalBody.tenantId])).rows;
+    });
+    assert.deepEqual(tenantInfoCross, []);
+    const tenantInfoUnscoped = await web.query(
+      "SELECT tenant_kind, personal_owner_user_id FROM patent.tenant_info($1)",
+      [firmBody.tenantId],
+    );
+    assert.deepEqual(tenantInfoUnscoped.rows, []);
+
     // Append-only audit table rejects mutation even for the schema owner/superuser connection.
     await assert.rejects(adminDb.query("UPDATE patent.audit_events SET event_type = 'tampered'"));
     await assert.rejects(adminDb.query("DELETE FROM patent.audit_events"));
@@ -355,6 +447,20 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
     });
     assert.deepEqual(oneApprovalDirect, []);
 
+    // Pending break-glass and wall-block records stay hidden from the blocked user.
+    const pendingSessions = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1", [firmMatterId])).rows;
+    });
+    assert.deepEqual(pendingSessions, []);
+    const pendingApprovals = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT approval_id FROM patent.break_glass_approvals")).rows;
+    });
+    assert.deepEqual(pendingApprovals, []);
+    const pendingBlocks = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT block_id FROM patent.ethical_wall_blocks")).rows;
+    });
+    assert.deepEqual(pendingBlocks, []);
+
     // A non-blocked compliance actor can provide the second approval.
     await adminDb.query(
       "UPDATE patent.tenant_members SET is_compliance_actor = true WHERE tenant_id = $1 AND user_id = $2",
@@ -368,6 +474,18 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
       return (await client.query("SELECT matter_id FROM patent.matters WHERE matter_id = $1", [firmMatterId])).rows;
     });
     assert.deepEqual(activeDirect, [{ matter_id: firmMatterId }]);
+    const activeSessions = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1", [firmMatterId])).rows;
+    });
+    assert.equal(activeSessions.length, 1);
+    const activeApprovals = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT approval_id FROM patent.break_glass_approvals")).rows;
+    });
+    assert.equal(activeApprovals.length, 2);
+    const activeBlocks = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT block_id FROM patent.ethical_wall_blocks WHERE matter_id = $1", [firmMatterId])).rows;
+    });
+    assert.equal(activeBlocks.length, 1);
 
     // Approval records are append-only.
     await assert.rejects(adminDb.query("DELETE FROM patent.break_glass_approvals"));
@@ -399,6 +517,18 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
       return (await client.query("SELECT matter_id FROM patent.matters WHERE matter_id = $1", [firmMatterId])).rows;
     });
     assert.deepEqual(expiredDirect, []);
+    const expiredSessions = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1", [firmMatterId])).rows;
+    });
+    assert.deepEqual(expiredSessions, []);
+    const expiredApprovals = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT approval_id FROM patent.break_glass_approvals")).rows;
+    });
+    assert.deepEqual(expiredApprovals, []);
+    const expiredBlocks = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT block_id FROM patent.ethical_wall_blocks")).rows;
+    });
+    assert.deepEqual(expiredBlocks, []);
     const expiredApproval = await asUser(firmOwner, () =>
       ops.approveBreakGlass(secondSessionBody.sessionId));
     assert.equal(expiredApproval.status, 409);
@@ -959,5 +1089,88 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
     assert.equal(renewedAction.status, 201);
     await assert.rejects(adminDb.query("DELETE FROM patent.practitioner_authority_actions"));
     assert.ok(firmBody.tenantId);
+  });
+
+  await t.test("denies blocked Org Admins walled-matter authority, handoff, attestation and break-glass records until an active Break-Glass Session", async () => {
+    const firmBody = await asUser(firmOwner, async () => json(await ops.context()));
+    const firmMatterId = state.firmMatterId!;
+
+    // Blocked admin cannot read walled-matter authority, attestation, break-glass or block records directly.
+    const hidden = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      const authority = (await client.query("SELECT action_id FROM patent.practitioner_authority_actions WHERE matter_id = $1", [firmMatterId])).rows;
+      const attestations = (await client.query("SELECT attestation_id FROM patent.client_authority_attestations WHERE matter_id = $1", [firmMatterId])).rows;
+      const sessions = (await client.query("SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1", [firmMatterId])).rows;
+      const approvals = (await client.query("SELECT approval_id FROM patent.break_glass_approvals")).rows;
+      const blocks = (await client.query("SELECT block_id FROM patent.ethical_wall_blocks WHERE matter_id = $1", [firmMatterId])).rows;
+      return { authority, attestations, sessions, approvals, blocks };
+    });
+    assert.deepEqual(hidden, { authority: [], attestations: [], sessions: [], approvals: [], blocks: [] });
+
+    const blockedAuthorityApi = await asUser(firmAdmin, () => ops.listAuthorityActions(firmMatterId));
+    assert.equal(blockedAuthorityApi.status, 200);
+    assert.deepEqual(await json(blockedAuthorityApi), []);
+
+    // Handoff reasons are hidden from a blocked Org Admin target via both API and direct runtime queries.
+    const handoffMatter = await asUser(inventor, () => ops.createMatter({ title: "Walled handoff matter" }));
+    assert.equal(handoffMatter.status, 201);
+    const handoffMatterId = (await json(handoffMatter)).matterId;
+    const handoffRequested = await asUser(inventor, () => ops.requestHandoff(handoffMatterId, {
+      targetOrgId: "org_firm_alpha", targetUserId: firmAdmin.id, reason: "secret walled handoff strategy",
+    }));
+    assert.equal(handoffRequested.status, 201);
+    const handoffBody = await json(handoffRequested);
+    const visibleHandoffs = await asUser(firmAdmin, () => ops.listHandoffs());
+    assert.equal(visibleHandoffs.status, 200);
+    assert.ok((await json<Array<{ handoffId: string }>>(visibleHandoffs)).some((row) => row.handoffId === handoffBody.handoffId));
+
+    const blockedHandoff = await asUser(inventor, () => ops.blockEthicalWall(handoffMatterId, {
+      blockedUserId: firmAdmin.id, reason: "conflict on handoff matter",
+    }));
+    assert.equal(blockedHandoff.status, 201);
+    const hiddenHandoffs = await asUser(firmAdmin, () => ops.listHandoffs());
+    assert.equal(hiddenHandoffs.status, 200);
+    assert.deepEqual(
+      (await json<Array<{ handoffId: string }>>(hiddenHandoffs)).filter((row) => row.handoffId === handoffBody.handoffId),
+      [],
+    );
+    const directHandoffs = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      return (await client.query("SELECT handoff_id FROM patent.matter_handoffs WHERE matter_id = $1", [handoffMatterId])).rows;
+    });
+    assert.deepEqual(directHandoffs, []);
+
+    // An active Break-Glass Session restores access to all walled-matter records only while active.
+    const request = await asUser(firmOwner, () => ops.requestBreakGlass(firmMatterId, {
+      subjectUserId: firmAdmin.id, reason: "regression active-window review", hours: 4,
+    }));
+    assert.equal(request.status, 201);
+    const session = await json(request);
+    assert.deepEqual(await json(await asUser(firmAdmin, () => ops.listAuthorityActions(firmMatterId))), []);
+    assert.equal((await asUser(firmOwner, () => ops.approveBreakGlass(session.sessionId))).status, 201);
+    assert.deepEqual(await json(await asUser(firmAdmin, () => ops.listAuthorityActions(firmMatterId))), []);
+    assert.equal((await asUser(firmAssociate, () => ops.approveBreakGlass(session.sessionId))).status, 201);
+
+    const duringActive = await json<Array<{ actionType: string }>>(await asUser(firmAdmin, () => ops.listAuthorityActions(firmMatterId)));
+    assert.ok(duringActive.length >= 3);
+    const activeRecords = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      const attestations = (await client.query("SELECT attestation_id FROM patent.client_authority_attestations WHERE matter_id = $1", [firmMatterId])).rows;
+      const sessions = (await client.query("SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1", [firmMatterId])).rows;
+      const blocks = (await client.query("SELECT block_id FROM patent.ethical_wall_blocks WHERE matter_id = $1", [firmMatterId])).rows;
+      return { attestations, sessions, blocks };
+    });
+    assert.ok(activeRecords.attestations.length > 0);
+    assert.ok(activeRecords.sessions.length > 0);
+    assert.ok(activeRecords.blocks.length > 0);
+
+    advance(4 * 3_600_000 + 1_000);
+    assert.deepEqual(await json(await asUser(firmAdmin, () => ops.listAuthorityActions(firmMatterId))), []);
+    const afterExpiry = await withRuntimeRole(web, { tenantId: firmBody.tenantId, userId: firmAdmin.id, now: now() }, async (client) => {
+      const authority = (await client.query("SELECT action_id FROM patent.practitioner_authority_actions WHERE matter_id = $1", [firmMatterId])).rows;
+      const attestations = (await client.query("SELECT attestation_id FROM patent.client_authority_attestations WHERE matter_id = $1", [firmMatterId])).rows;
+      const sessions = (await client.query("SELECT session_id FROM patent.break_glass_sessions WHERE matter_id = $1", [firmMatterId])).rows;
+      const approvals = (await client.query("SELECT approval_id FROM patent.break_glass_approvals")).rows;
+      const blocks = (await client.query("SELECT block_id FROM patent.ethical_wall_blocks WHERE matter_id = $1", [firmMatterId])).rows;
+      return { authority, attestations, sessions, approvals, blocks };
+    });
+    assert.deepEqual(afterExpiry, { authority: [], attestations: [], sessions: [], approvals: [], blocks: [] });
   });
 });

@@ -305,6 +305,118 @@ ALTER TABLE patent.client_authority_attestations FORCE ROW LEVEL SECURITY;
 ALTER TABLE patent.cross_border_disclosures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patent.cross_border_disclosures FORCE ROW LEVEL SECURITY;
 
+-- Internal guard used by the SECURITY DEFINER ethical-wall evaluator so its
+-- own RLS-protected queries do not recurse through restrictive wall policies.
+CREATE FUNCTION patent.wall_eval_active() RETURNS boolean
+LANGUAGE sql STABLE
+AS $$
+    SELECT current_user = 'patent_schema'
+       AND COALESCE(current_setting('app.wall_eval', true), '') = 'on'
+$$;
+
+CREATE FUNCTION patent.matter_belongs_to_tenant(p_tenant uuid, p_matter uuid)
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_old_tenant text := current_setting('app.tenant_id', true);
+    v_old_matter text := current_setting('app.lookup_matter_id', true);
+    v_exists boolean := false;
+BEGIN
+    IF p_tenant IS NULL OR p_matter IS NULL THEN
+        RETURN false;
+    END IF;
+    PERFORM set_config('app.tenant_id', p_tenant::text, true);
+    PERFORM set_config('app.lookup_matter_id', p_matter::text, true);
+    SELECT EXISTS (
+        SELECT 1 FROM patent.matters m WHERE m.matter_id = p_matter AND m.tenant_id = p_tenant
+    ) INTO v_exists;
+    PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+    PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_matter, ''), true);
+    RETURN COALESCE(v_exists, false);
+END;
+$$;
+
+CREATE FUNCTION patent.can_manage_matter_members(p_tenant uuid, p_matter uuid)
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_old_tenant text := current_setting('app.tenant_id', true);
+    v_caller text := patent.app_user_id();
+    v_ok boolean := false;
+BEGIN
+    IF p_tenant IS NULL OR p_matter IS NULL OR v_caller IS NULL OR btrim(v_caller) = '' THEN
+        RETURN false;
+    END IF;
+    PERFORM set_config('app.tenant_id', p_tenant::text, true);
+    SELECT EXISTS (
+        SELECT 1 FROM patent.tenant_members tm
+         WHERE tm.tenant_id = p_tenant AND tm.user_id = v_caller AND tm.revoked_at IS NULL
+           AND (tm.org_role IN ('tenant_owner', 'tenant_admin') OR tm.is_compliance_actor)
+    ) OR EXISTS (
+        SELECT 1 FROM patent.matter_members mm
+         WHERE mm.tenant_id = p_tenant AND mm.matter_id = p_matter AND mm.user_id = v_caller
+           AND mm.revoked_at IS NULL AND NOT mm.is_external_guest AND mm.role = 'matter_lead'
+    ) INTO v_ok;
+    PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+    RETURN COALESCE(v_ok, false);
+END;
+$$;
+
+CREATE FUNCTION patent.matter_member_insert_allowed(
+    p_tenant uuid,
+    p_matter uuid,
+    p_user_id text,
+    p_granted_by text,
+    p_is_external boolean
+)
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_old_tenant text := current_setting('app.tenant_id', true);
+    v_old_matter text := current_setting('app.lookup_matter_id', true);
+    v_caller text := patent.app_user_id();
+    v_created_by text;
+    v_has_members boolean;
+BEGIN
+    IF p_tenant IS NULL OR p_matter IS NULL OR v_caller IS NULL OR btrim(v_caller) = '' THEN
+        RETURN false;
+    END IF;
+    PERFORM set_config('app.tenant_id', p_tenant::text, true);
+    PERFORM set_config('app.lookup_matter_id', p_matter::text, true);
+    SELECT m.created_by_user_id INTO v_created_by
+      FROM patent.matters m
+     WHERE m.matter_id = p_matter AND m.tenant_id = p_tenant;
+    IF v_created_by IS NULL THEN
+        PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+        PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_matter, ''), true);
+        RETURN false;
+    END IF;
+    IF patent.can_manage_matter_members(p_tenant, p_matter) THEN
+        PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+        PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_matter, ''), true);
+        RETURN true;
+    END IF;
+    IF p_user_id = v_caller AND p_granted_by = v_caller AND p_is_external = false
+       AND v_created_by = v_caller THEN
+        SELECT EXISTS (
+            SELECT 1 FROM patent.matter_members mm
+             WHERE mm.tenant_id = p_tenant AND mm.matter_id = p_matter AND mm.revoked_at IS NULL
+        ) INTO v_has_members;
+        IF NOT COALESCE(v_has_members, true) THEN
+            PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+            PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_matter, ''), true);
+            RETURN true;
+        END IF;
+    END IF;
+    PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+    PERFORM set_config('app.lookup_matter_id', COALESCE(v_old_matter, ''), true);
+    RETURN false;
+END;
+$$;
+
 CREATE POLICY tenants_isolation ON patent.tenants
     FOR ALL TO PUBLIC
     USING (tenant_id = patent.app_tenant_id())
@@ -386,14 +498,31 @@ CREATE POLICY matter_members_owner_tenant ON patent.matter_members
     USING (current_user = 'patent_schema' AND tenant_id = patent.app_tenant_id());
 CREATE POLICY matter_members_insert ON patent.matter_members
     FOR INSERT TO PUBLIC
-    WITH CHECK (tenant_id = patent.app_tenant_id());
+    WITH CHECK (
+        tenant_id = patent.app_tenant_id()
+        AND patent.matter_belongs_to_tenant(tenant_id, matter_id)
+        AND (
+            (current_user = 'patent_schema'
+                AND COALESCE(current_setting('app.system_matter_member_write', true), '') = 'on')
+            OR patent.matter_member_insert_allowed(
+                tenant_id, matter_id, user_id, granted_by_user_id, is_external_guest
+            )
+        )
+    );
 CREATE POLICY matter_members_update ON patent.matter_members
     FOR UPDATE TO PUBLIC
-    USING (tenant_id = patent.app_tenant_id())
-    WITH CHECK (tenant_id = patent.app_tenant_id());
+    USING (
+        tenant_id = patent.app_tenant_id()
+        AND patent.matter_belongs_to_tenant(tenant_id, matter_id)
+        AND patent.can_manage_matter_members(tenant_id, matter_id)
+    )
+    WITH CHECK (
+        tenant_id = patent.app_tenant_id()
+        AND patent.matter_belongs_to_tenant(tenant_id, matter_id)
+    );
 CREATE POLICY matter_members_delete ON patent.matter_members
     FOR DELETE TO PUBLIC
-    USING (tenant_id = patent.app_tenant_id());
+    USING (current_user = 'patent_schema' AND tenant_id = patent.app_tenant_id());
 
 CREATE POLICY matter_uploads_select ON patent.matter_uploads
     FOR SELECT TO PUBLIC
@@ -442,7 +571,19 @@ CREATE POLICY audit_events_insert ON patent.audit_events
 
 CREATE POLICY ethical_wall_blocks_select ON patent.ethical_wall_blocks
     FOR SELECT TO PUBLIC
-    USING (tenant_id = patent.app_tenant_id());
+    USING (
+        tenant_id = patent.app_tenant_id()
+        AND (
+            current_user = 'patent_schema'
+            OR EXISTS (
+                SELECT 1 FROM patent.tenant_members tm
+                 WHERE tm.tenant_id = ethical_wall_blocks.tenant_id
+                   AND tm.user_id = patent.app_user_id()
+                   AND tm.revoked_at IS NULL
+                   AND (tm.org_role IN ('tenant_owner', 'tenant_admin') OR tm.is_compliance_actor)
+            )
+        )
+    );
 CREATE POLICY ethical_wall_blocks_insert ON patent.ethical_wall_blocks
     FOR INSERT TO PUBLIC
     WITH CHECK (tenant_id = patent.app_tenant_id());
@@ -463,7 +604,18 @@ CREATE POLICY break_glass_approvals_insert ON patent.break_glass_approvals
 
 CREATE POLICY matter_handoffs_select ON patent.matter_handoffs
     FOR SELECT TO PUBLIC
-    USING (tenant_id = patent.app_tenant_id() OR target_tenant_id = patent.app_tenant_id());
+    USING (
+        (current_user = 'patent_schema' AND tenant_id = patent.app_tenant_id())
+        OR (tenant_id = patent.app_tenant_id() AND requested_by_user_id = patent.app_user_id())
+        OR (tenant_id = patent.app_tenant_id() AND EXISTS (
+            SELECT 1 FROM patent.matter_members mm
+             WHERE mm.matter_id = matter_handoffs.matter_id
+               AND mm.tenant_id = matter_handoffs.tenant_id
+               AND mm.user_id = patent.app_user_id()
+               AND mm.revoked_at IS NULL
+        ))
+        OR (target_tenant_id = patent.app_tenant_id() AND target_user_id = patent.app_user_id())
+    );
 CREATE POLICY matter_handoffs_insert ON patent.matter_handoffs
     FOR INSERT TO PUBLIC
     WITH CHECK (tenant_id = patent.app_tenant_id() AND requested_by_user_id = patent.app_user_id());
@@ -571,12 +723,18 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_old_tenant text := current_setting('app.tenant_id', true);
+    v_old_eval text := current_setting('app.wall_eval', true);
     v_blocked boolean;
     v_valid boolean;
 BEGIN
+    -- Nested calls from this function's own RLS-protected reads must terminate.
+    IF patent.wall_eval_active() THEN
+        RETURN false;
+    END IF;
     IF p_tenant IS NULL OR p_matter IS NULL OR p_user IS NULL OR btrim(p_user) = '' THEN
         RETURN false;
     END IF;
+    PERFORM set_config('app.wall_eval', 'on', true);
     PERFORM set_config('app.tenant_id', p_tenant::text, true);
     SELECT EXISTS (
         SELECT 1 FROM patent.ethical_wall_blocks b
@@ -584,6 +742,7 @@ BEGIN
     ) INTO v_blocked;
     IF NOT v_blocked THEN
         PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+        PERFORM set_config('app.wall_eval', COALESCE(v_old_eval, ''), true);
         RETURN false;
     END IF;
     SELECT EXISTS (
@@ -609,6 +768,7 @@ BEGIN
            ) >= 2
     ) INTO v_valid;
     PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+    PERFORM set_config('app.wall_eval', COALESCE(v_old_eval, ''), true);
     RETURN NOT v_valid;
 END;
 $$;
@@ -629,6 +789,56 @@ CREATE POLICY audit_events_ethical_wall_deny ON patent.audit_events
     AS RESTRICTIVE FOR ALL TO PUBLIC
     USING (matter_id IS NULL OR NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()))
     WITH CHECK (matter_id IS NULL OR NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()));
+CREATE POLICY ethical_wall_blocks_ethical_wall_deny ON patent.ethical_wall_blocks
+    AS RESTRICTIVE FOR ALL TO PUBLIC
+    USING (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()))
+    WITH CHECK (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()));
+CREATE POLICY practitioner_authority_actions_ethical_wall_deny ON patent.practitioner_authority_actions
+    AS RESTRICTIVE FOR ALL TO PUBLIC
+    USING (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()))
+    WITH CHECK (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()));
+CREATE POLICY matter_handoffs_ethical_wall_deny ON patent.matter_handoffs
+    AS RESTRICTIVE FOR ALL TO PUBLIC
+    USING (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()))
+    WITH CHECK (NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()));
+CREATE POLICY client_authority_attestations_ethical_wall_deny ON patent.client_authority_attestations
+    AS RESTRICTIVE FOR ALL TO PUBLIC
+    USING (matter_id IS NULL OR NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()))
+    WITH CHECK (matter_id IS NULL OR NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id()));
+CREATE POLICY break_glass_sessions_ethical_wall_deny ON patent.break_glass_sessions
+    AS RESTRICTIVE FOR ALL TO PUBLIC
+    USING (
+        CASE
+            WHEN current_user = 'patent_schema'
+                 AND COALESCE(NULLIF(current_setting('app.lookup_session_id', true), ''), '') IS NOT NULL
+                THEN true
+            ELSE NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
+        END
+    )
+    WITH CHECK (
+        CASE
+            WHEN current_user = 'patent_schema'
+                 AND COALESCE(NULLIF(current_setting('app.lookup_session_id', true), ''), '') IS NOT NULL
+                THEN true
+            ELSE NOT patent.ethical_wall_denied(tenant_id, matter_id, patent.app_user_id())
+        END
+    );
+CREATE POLICY break_glass_approvals_ethical_wall_deny ON patent.break_glass_approvals
+    AS RESTRICTIVE FOR ALL TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1 FROM patent.break_glass_sessions s
+             WHERE s.session_id = break_glass_approvals.session_id
+               AND s.tenant_id = break_glass_approvals.tenant_id
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM patent.break_glass_sessions s
+             WHERE s.session_id = break_glass_approvals.session_id
+               AND s.tenant_id = break_glass_approvals.tenant_id
+        )
+    );
 
 -- SECURITY DEFINER provisioning: resolves or creates the 1:1 personal/firm
 -- Tenant + WorkOS Organization mapping atomically and idempotently. Sets the
@@ -740,10 +950,28 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_old_tenant text := current_setting('app.tenant_id', true);
+    v_caller text := patent.app_user_id();
+    v_kind text;
+    v_owner text;
+    v_allowed boolean := false;
 BEGIN
+    IF p_tenant IS NULL OR v_caller IS NULL OR btrim(v_caller) = ''
+       OR p_tenant IS DISTINCT FROM patent.app_tenant_id() THEN
+        RETURN;
+    END IF;
     PERFORM set_config('app.tenant_id', p_tenant::text, true);
-    RETURN QUERY SELECT t.tenant_kind, t.personal_owner_user_id FROM patent.tenants t WHERE t.tenant_id = p_tenant;
+    SELECT EXISTS (
+        SELECT 1 FROM patent.tenant_members tm
+         WHERE tm.tenant_id = p_tenant AND tm.user_id = v_caller AND tm.revoked_at IS NULL
+    ) INTO v_allowed;
+    IF v_allowed THEN
+        SELECT t.tenant_kind, t.personal_owner_user_id INTO v_kind, v_owner
+          FROM patent.tenants t WHERE t.tenant_id = p_tenant;
+    END IF;
     PERFORM set_config('app.tenant_id', COALESCE(v_old_tenant, ''), true);
+    IF v_kind IS NOT NULL THEN
+        RETURN QUERY SELECT v_kind, v_owner;
+    END IF;
 END;
 $$;
 
@@ -868,13 +1096,16 @@ DECLARE
     v_session patent.break_glass_sessions%ROWTYPE;
     v_allowed boolean := false;
     v_approval_id uuid := gen_random_uuid();
+    v_old_lookup text := current_setting('app.lookup_session_id', true);
 BEGIN
     IF v_tenant IS NULL OR v_user IS NULL THEN
         RAISE EXCEPTION 'tenant_context_required' USING ERRCODE = '28000';
     END IF;
+    PERFORM set_config('app.lookup_session_id', p_session::text, true);
     SELECT * INTO v_session FROM patent.break_glass_sessions s
      WHERE s.session_id = p_session AND s.tenant_id = v_tenant;
-    IF NOT FOUND THEN
+    PERFORM set_config('app.lookup_session_id', COALESCE(v_old_lookup, ''), true);
+    IF v_session.session_id IS NULL THEN
         RAISE EXCEPTION 'break_glass_not_found' USING ERRCODE = 'P0002';
     END IF;
     SELECT EXISTS (
@@ -891,10 +1122,7 @@ BEGIN
     IF p_now < v_session.created_at OR p_now >= v_session.expires_at THEN
         RAISE EXCEPTION 'break_glass_expired' USING ERRCODE = '22023';
     END IF;
-    IF EXISTS (
-        SELECT 1 FROM patent.ethical_wall_blocks b
-         WHERE b.tenant_id = v_tenant AND b.matter_id = v_session.matter_id AND b.blocked_user_id = v_user
-    ) THEN
+    IF patent.ethical_wall_denied(v_tenant, v_session.matter_id, v_user) THEN
         RAISE EXCEPTION 'approver_blocked' USING ERRCODE = '42501';
     END IF;
     INSERT INTO patent.break_glass_approvals
@@ -1193,6 +1421,7 @@ DECLARE
     v_i integer;
     v_new_status text;
     v_reason text := COALESCE(NULLIF(btrim(COALESCE(p_reason, '')), ''), 'inventor approved handoff');
+    v_old_system_member text := current_setting('app.system_matter_member_write', true);
 BEGIN
     IF v_source IS NULL OR v_caller IS NULL THEN
         RAISE EXCEPTION 'tenant_context_required' USING ERRCODE = '28000';
@@ -1246,11 +1475,13 @@ BEGIN
     VALUES (v_new_matter, v_handoff.target_tenant_id, v_title, v_handoff.target_user_id, v_created_by,
             CASE WHEN p_decision = 'transfer' THEN v_derived ELSE v_handoff.matter_id END,
             v_created_at, p_now);
+    PERFORM set_config('app.system_matter_member_write', 'on', true);
     INSERT INTO patent.matter_members
         (member_id, tenant_id, matter_id, user_id, role, is_external_guest, external_tenant_id,
          granted_by_user_id, created_at)
     VALUES (gen_random_uuid(), v_handoff.target_tenant_id, v_new_matter, v_handoff.target_user_id,
             'matter_lead', false, NULL, v_caller, p_now);
+    PERFORM set_config('app.system_matter_member_write', COALESCE(v_old_system_member, ''), true);
     FOR v_i IN 0 .. jsonb_array_length(v_uploads) - 1
     LOOP
         INSERT INTO patent.matter_uploads
@@ -1644,6 +1875,10 @@ ON CONFLICT (policy_key, version, jurisdiction) DO NOTHING;
 
 REVOKE ALL ON FUNCTION patent.provision_identity(text, text, text, text, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.tenant_info(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION patent.wall_eval_active() FROM PUBLIC;
+REVOKE ALL ON FUNCTION patent.matter_belongs_to_tenant(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION patent.can_manage_matter_members(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION patent.matter_member_insert_allowed(uuid, uuid, text, text, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.ethical_wall_denied(uuid, uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.block_ethical_wall(uuid, text, text, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION patent.request_break_glass(uuid, text, text, timestamptz, integer) FROM PUBLIC;
@@ -1662,6 +1897,9 @@ REVOKE ALL ON FUNCTION patent.accept_cross_border_disclosure(text, text, timesta
 
 GRANT EXECUTE ON FUNCTION patent.provision_identity(text, text, text, text, timestamptz) TO patent_web;
 GRANT EXECUTE ON FUNCTION patent.tenant_info(uuid) TO patent_web;
+GRANT EXECUTE ON FUNCTION patent.matter_belongs_to_tenant(uuid, uuid) TO patent_web, patent_worker;
+GRANT EXECUTE ON FUNCTION patent.can_manage_matter_members(uuid, uuid) TO patent_web, patent_worker;
+GRANT EXECUTE ON FUNCTION patent.matter_member_insert_allowed(uuid, uuid, text, text, boolean) TO patent_web, patent_worker;
 GRANT EXECUTE ON FUNCTION patent.ethical_wall_denied(uuid, uuid, text) TO patent_web, patent_worker;
 GRANT EXECUTE ON FUNCTION patent.block_ethical_wall(uuid, text, text, timestamptz) TO patent_web;
 GRANT EXECUTE ON FUNCTION patent.request_break_glass(uuid, text, text, timestamptz, integer) TO patent_web;
@@ -1699,8 +1937,6 @@ GRANT UPDATE (tenant_id, owner_user_id, title, updated_at)
    ON patent.matters TO patent_web;
 
 GRANT INSERT (member_id, tenant_id, matter_id, user_id, role, is_external_guest, external_tenant_id, granted_by_user_id, created_at)
-   ON patent.matter_members TO patent_web;
-GRANT UPDATE (revoked_at, revoked_by_user_id, revoke_reason)
    ON patent.matter_members TO patent_web;
 
 GRANT INSERT (upload_id, tenant_id, matter_id, uploaded_by_user_id, filename, content_sha256, byte_size, created_at)
