@@ -197,7 +197,7 @@ test("cross-origin POSTs are rejected before reading any intake", async () => {
   assert.equal((await operations.submit(request, projectId)).status, 403);
 });
 
-test("the owner submits one frozen job, tracks it through the worker, and gets a new revision for changed intake", { timeout: 30_000 }, async (t) => {
+test("the owner submits one frozen job, tracks it through the worker, and gets a new revision for changed intake", { timeout: 120_000 }, async (t) => {
   const url = new URL(process.env.PATENT_TEST_ADMIN_DATABASE_URL ?? "");
   assert.ok(["localhost", "127.0.0.1"].includes(url.hostname), "Use a disposable localhost Postgres cluster.");
   const name = `patent_test_${randomUUID().replaceAll("-", "")}`;

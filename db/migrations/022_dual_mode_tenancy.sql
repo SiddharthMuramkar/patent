@@ -19,6 +19,16 @@ CREATE FUNCTION patent.deny_mutation() RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    -- Internal schema-owned purge/handoff functions may cascade deletes through
+    -- append-only child tables; runtime roles cannot set this bypass because
+    -- current_user is the function owner (patent_schema) only in SECURITY DEFINER.
+    IF current_user = 'patent_schema'
+       AND (current_setting('app.system_matter_purge', true) = 'on'
+            OR current_setting('app.system_matter_handoff', true) = 'on') THEN
+        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+        IF TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
+        RETURN NULL;
+    END IF;
     RAISE EXCEPTION 'append_only_table' USING ERRCODE = '55000';
 END;
 $$;
@@ -1528,8 +1538,10 @@ BEGIN
     IF p_decision = 'transfer' THEN
         v_new_matter := v_handoff.matter_id;
         v_new_status := 'transferred';
+        PERFORM set_config('app.system_matter_handoff', 'on', true);
         DELETE FROM patent.matters m
          WHERE m.tenant_id = v_source AND m.matter_id = v_handoff.matter_id;
+        PERFORM set_config('app.system_matter_handoff', 'off', true);
     ELSE
         v_new_matter := gen_random_uuid();
         v_new_status := 'copied';
