@@ -1,0 +1,12 @@
+import type { NextRequest } from "next/server";
+import { getWebDatabasePool } from "../../../../../../../../../../src/database";
+import { makeNationalPhaseOperations } from "../../../../../../../../../../src/national-phase";
+import { getWorkosConfig } from "../../../../../../../../../../src/workos-config";
+import { withWorkosRequest } from "../../../../../../../../../../src/workos-request";
+
+export async function POST(request: NextRequest, context: { params: Promise<{ matterId: string; handoffId: string }> }) {
+  const { matterId, handoffId } = await context.params;
+  const body = await request.json().catch(() => null);
+  return withWorkosRequest(request, getWorkosConfig(), (readIdentity) =>
+    makeNationalPhaseOperations(getWebDatabasePool(), readIdentity).sealNationalPhaseBundle(matterId, handoffId, body));
+}

@@ -1,5 +1,7 @@
 export type AccessMode = "open" | "invite-only";
 
+export type OrgRole = "tenant_owner" | "tenant_admin" | "practitioner" | "searcher" | "member";
+
 export type UserIdentity = {
   id?: string;
   email: string;
@@ -7,6 +9,9 @@ export type UserIdentity = {
   firstName?: string | null;
   lastName?: string | null;
   profilePictureUrl?: string | null;
+  orgId?: string;
+  orgRole?: OrgRole;
+  orgName?: string;
 };
 
 export type OwnerIdentity = UserIdentity;
