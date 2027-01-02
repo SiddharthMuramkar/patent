@@ -21,6 +21,15 @@ const config: NextConfig = {
   transpilePackages: ["@workos-inc/authkit-nextjs"],
   // AuthKit's default exception logging can include provider details.
   compiler: { removeConsole: true },
+  async redirects() {
+    return [
+      {
+        source: "/privacy",
+        destination: "/legal/privacy",
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [{
       source: "/:path*",

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { complianceBootstrapDocuments, complianceBootstrapVersion } from "../../../src/compliance-bootstrap";
+import { complianceBootstrapDocuments } from "../../../src/compliance-bootstrap";
+import { LegalShell } from "../../components/LegalShell";
 
 export const metadata: Metadata = {
   title: "Subprocessor List · Patent Studio",
@@ -9,36 +10,36 @@ export const metadata: Metadata = {
 export default function SubprocessorsPage() {
   const document = complianceBootstrapDocuments.subprocessors;
   return (
-    <main>
-      <article>
-        <p>Version {complianceBootstrapVersion} · effective 2026-01-01</p>
-        <h1>{document.title}</h1>
-        <p>{document.summary}</p>
-        {document.sections.map((section) => (
-          <section key={section.heading}>
-            <h2>{section.heading}</h2>
-            <p>{section.body}</p>
-          </section>
-        ))}
-        <table>
-          <thead>
-            <tr>
-              <th>Subprocessor</th>
-              <th>Purpose</th>
-              <th>Region</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(document.subprocessors ?? []).map((entry) => (
-              <tr key={entry.name}>
-                <td>{entry.name}</td>
-                <td>{entry.purpose}</td>
-                <td>{entry.region}</td>
+    <LegalShell active="subprocessors" title={document.title} summary={document.summary}>
+      {document.sections.map((section) => (
+        <section key={section.heading}>
+          <h2 className="ps-h2">{section.heading}</h2>
+          <p>{section.body}</p>
+        </section>
+      ))}
+      <section>
+        <h2 className="ps-h2">Authorized Subprocessors</h2>
+        <div className="ps-table-wrap" tabIndex={0} role="region" aria-label="Authorized subprocessors">
+          <table className="ps-table">
+            <thead>
+              <tr>
+                <th>Subprocessor</th>
+                <th>Purpose</th>
+                <th>Region</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </article>
-    </main>
+            </thead>
+            <tbody>
+              {(document.subprocessors ?? []).map((entry) => (
+                <tr key={entry.name}>
+                  <td><strong>{entry.name}</strong></td>
+                  <td>{entry.purpose}</td>
+                  <td><span className="ps-badge">{entry.region}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </LegalShell>
   );
 }
