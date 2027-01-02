@@ -553,7 +553,7 @@ export function makeMatterWorkflowOperations(
               for (const para of paras) {
                 if (sec.kind !== "abstract") {
                   num += 1;
-                  para.paragraphNumber = `[${String(num).padStart(4, "0")}]`;
+                  para.number = `[${String(num).padStart(4, "0")}]`;
                 }
               }
             }
