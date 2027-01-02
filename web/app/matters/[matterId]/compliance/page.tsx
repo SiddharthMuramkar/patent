@@ -28,12 +28,12 @@ export default async function MatterCompliancePage({
   return (
     <MatterShell
       matterId={matter.matterId}
-      matterTitle={matter.title}
+      matterTitle={matter.title} isSample={matter.isSample}
       active="compliance"
       user={session.user}
       runtime={getRuntimeStatus()}
     >
-      <ComplianceStage matterId={matter.matterId} />
+      <ComplianceStage matterId={matter.matterId} isSample={matter.isSample} />
     </MatterShell>
   );
 }

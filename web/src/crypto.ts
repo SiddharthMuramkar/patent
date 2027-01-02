@@ -6,8 +6,12 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { Pool, PoolClient } from "pg";
 import type { OrgRole, ReadIdentity, UserIdentity } from "./access";
+import { isLocalDevAllowed } from "./api-guard";
 import {
   isUuid,
   provisionContext,
@@ -89,18 +93,76 @@ const AES_KEY_BYTES = 32;
 const GCM_IV_BYTES = 12;
 const GCM_TAG_BYTES = 16;
 
+function normalizeUuid(value: string): string {
+  return value.trim().toLowerCase();
+}
+
 function aesKey(master: Buffer, context: { tenantId: string; matterId: string }): Buffer {
   return createHash("sha256")
     .update("patent-local-kms-v1")
     .update(master)
-    .update(`${context.tenantId}|${context.matterId}`)
+    .update(`${normalizeUuid(context.tenantId)}|${normalizeUuid(context.matterId)}`)
     .digest();
 }
 
+function wrapAad(context: KeyCustodyContext): Buffer {
+  return Buffer.from(
+    `wrap|${normalizeUuid(context.tenantId)}|${normalizeUuid(context.matterId)}|${context.keyVersion}`,
+    "utf8",
+  );
+}
+
+function kmsWrap(master: Buffer, dek: Buffer, context: KeyCustodyContext): Buffer {
+  if (dek.length !== AES_KEY_BYTES) throw new CryptoError("invalid_input", "dek_must_be_32_bytes");
+  const key = aesKey(master, context);
+  const iv = randomBytes(GCM_IV_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(wrapAad(context));
+  const ciphertext = Buffer.concat([cipher.update(dek), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  key.fill(0);
+  return Buffer.concat([WRAP_MAGIC, iv, tag, ciphertext]);
+}
+
+function kmsUnwrap(master: Buffer, wrapped: Buffer, context: KeyCustodyContext): Buffer {
+  if (wrapped.length < WRAP_MAGIC.length + GCM_IV_BYTES + GCM_TAG_BYTES + AES_KEY_BYTES ||
+      !wrapped.subarray(0, WRAP_MAGIC.length).equals(WRAP_MAGIC)) {
+    throw new CryptoError("kms_error", "invalid_wrapped_dek");
+  }
+  const ivStart = WRAP_MAGIC.length;
+  const tagStart = ivStart + GCM_IV_BYTES;
+  const bodyStart = tagStart + GCM_TAG_BYTES;
+  const iv = wrapped.subarray(ivStart, tagStart);
+  const tag = wrapped.subarray(tagStart, bodyStart);
+  const ciphertext = wrapped.subarray(bodyStart);
+  const key = aesKey(master, context);
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(wrapAad(context));
+    decipher.setAuthTag(tag);
+    const dek = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    if (dek.length !== AES_KEY_BYTES) throw new Error("bad_dek_length");
+    return dek;
+  } catch {
+    throw new CryptoError("kms_error", "kms_unwrap_failed");
+  } finally {
+    key.fill(0);
+  }
+}
+
+export function localKeyCustodyAllowed(): boolean {
+  return (
+    isLocalDevAllowed() &&
+    process.env.PATENT_ENV !== "production" &&
+    !process.env.VERCEL &&
+    !process.env.RENDER
+  );
+}
+
 /**
- * Local in-memory fake AWS KMS + PITR-free DynamoDB port used by tests and
- * local development. The external share map is the only store for share_ext
- * and has no history, backup, stream, or recovery surface.
+ * Local in-memory fake AWS KMS + PITR-free DynamoDB port used by tests.
+ * The external share map is the only store for share_ext and has no history,
+ * backup, stream, or recovery surface.
  */
 export class InMemoryKeyCustody implements KeyCustodyPort {
   private readonly master: Buffer;
@@ -118,38 +180,12 @@ export class InMemoryKeyCustody implements KeyCustodyPort {
   async wrap(dek: Buffer, context: KeyCustodyContext): Promise<Buffer> {
     if (dek.length !== AES_KEY_BYTES) throw new CryptoError("invalid_input", "dek_must_be_32_bytes");
     this.kmsCalls.push(`wrap:${context.matterId}:${context.keyVersion}`);
-    const key = aesKey(this.master, context);
-    const iv = randomBytes(GCM_IV_BYTES);
-    const cipher = createCipheriv("aes-256-gcm", key, iv);
-    cipher.setAAD(Buffer.from(`wrap|${context.tenantId}|${context.matterId}|${context.keyVersion}`));
-    const ciphertext = Buffer.concat([cipher.update(dek), cipher.final()]);
-    const tag = cipher.getAuthTag();
-    return Buffer.concat([WRAP_MAGIC, iv, tag, ciphertext]);
+    return kmsWrap(this.master, dek, context);
   }
 
   async unwrap(wrapped: Buffer, context: KeyCustodyContext): Promise<Buffer> {
     this.kmsCalls.push(`unwrap:${context.matterId}:${context.keyVersion}`);
-    if (wrapped.length < WRAP_MAGIC.length + GCM_IV_BYTES + GCM_TAG_BYTES + AES_KEY_BYTES ||
-        !wrapped.subarray(0, WRAP_MAGIC.length).equals(WRAP_MAGIC)) {
-      throw new CryptoError("kms_error", "invalid_wrapped_dek");
-    }
-    const ivStart = WRAP_MAGIC.length;
-    const tagStart = ivStart + GCM_IV_BYTES;
-    const bodyStart = tagStart + GCM_TAG_BYTES;
-    const iv = wrapped.subarray(ivStart, tagStart);
-    const tag = wrapped.subarray(tagStart, bodyStart);
-    const ciphertext = wrapped.subarray(bodyStart);
-    try {
-      const key = aesKey(this.master, context);
-      const decipher = createDecipheriv("aes-256-gcm", key, iv);
-      decipher.setAAD(Buffer.from(`wrap|${context.tenantId}|${context.matterId}|${context.keyVersion}`));
-      decipher.setAuthTag(tag);
-      const dek = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-      if (dek.length !== AES_KEY_BYTES) throw new Error("bad_dek_length");
-      return dek;
-    } catch {
-      throw new CryptoError("kms_error", "kms_unwrap_failed");
-    }
+    return kmsUnwrap(this.master, wrapped, context);
   }
 
   private shareKey(matterId: string, keyVersion: number): string {
@@ -196,6 +232,360 @@ export class InMemoryKeyCustody implements KeyCustodyPort {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
+}
+
+/**
+ * Local filesystem external share custody for development/E2E across web + worker
+ * processes. Strictly disallowed outside localKeyCustodyAllowed().
+ */
+export class FileSystemKeyCustody implements KeyCustodyPort {
+  private readonly dir: string;
+  private readonly master: Buffer;
+  private readonly listeners = new Set<(matterId: string, reason: "erasure" | "ethical_wall") => void>();
+
+  constructor(options: { dir: string; masterKey: Buffer }) {
+    if (!options.dir || !options.dir.trim()) throw new CryptoError("kms_error", "custody_dir_required");
+    if (options.masterKey.length !== AES_KEY_BYTES) {
+      throw new CryptoError("kms_error", "local_kms_master_key_invalid");
+    }
+    this.dir = path.resolve(options.dir);
+    this.master = Buffer.from(options.masterKey);
+  }
+
+  private sharePath(matterId: string, keyVersion: number): string {
+    if (!isUuid(matterId) || !Number.isInteger(keyVersion) || keyVersion < 1) {
+      throw new CryptoError("invalid_input", "invalid_share_key");
+    }
+    const target = path.resolve(this.dir, `${normalizeUuid(matterId)}.v${keyVersion}.share`);
+    if (path.dirname(target) !== this.dir) {
+      throw new CryptoError("invalid_input", "invalid_share_path");
+    }
+    return target;
+  }
+
+  private zeroAndUnlink(filePath: string): void {
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.size > 0) {
+        fs.writeFileSync(filePath, Buffer.alloc(stat.size), { mode: 0o600 });
+      }
+      fs.unlinkSync(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    }
+  }
+
+  async wrap(dek: Buffer, context: KeyCustodyContext): Promise<Buffer> {
+    return kmsWrap(this.master, dek, context);
+  }
+
+  async unwrap(wrapped: Buffer, context: KeyCustodyContext): Promise<Buffer> {
+    return kmsUnwrap(this.master, wrapped, context);
+  }
+
+  async putExternalShare(matterId: string, keyVersion: number, share: Buffer): Promise<void> {
+    const filePath = this.sharePath(matterId, keyVersion);
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+    fs.writeFileSync(tmpPath, share, { mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  }
+
+  async getExternalShare(matterId: string, keyVersion: number): Promise<Buffer | null> {
+    const filePath = this.sharePath(matterId, keyVersion);
+    try {
+      return Buffer.from(fs.readFileSync(filePath));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  async deleteExternalShare(matterId: string, keyVersion: number): Promise<void> {
+    this.zeroAndUnlink(this.sharePath(matterId, keyVersion));
+    this.emitEviction(matterId, "erasure");
+  }
+
+  async deleteAllExternalShares(matterId: string): Promise<void> {
+    if (!isUuid(matterId)) throw new CryptoError("invalid_input", "invalid_matter_id");
+    const prefix = `${normalizeUuid(matterId)}.v`;
+    try {
+      for (const entry of fs.readdirSync(this.dir)) {
+        if (entry.startsWith(prefix) && entry.endsWith(".share")) {
+          const full = path.resolve(this.dir, entry);
+          if (path.dirname(full) === this.dir) this.zeroAndUnlink(full);
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    }
+    this.emitEviction(matterId, "erasure");
+  }
+
+  emitEviction(matterId: string, reason: "erasure" | "ethical_wall"): void {
+    for (const listener of this.listeners) listener(matterId, reason);
+  }
+
+  subscribeEviction(listener: (matterId: string, reason: "erasure" | "ethical_wall") => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
+
+/**
+ * Fail-closed HTTP external key-custody adapter (wraps/unwraps DEKs and manages
+ * PITR-free external share_ext storage outside PostgreSQL).
+ */
+export class HttpExternalKeyCustody implements KeyCustodyPort {
+  private readonly baseUrl: string;
+  private readonly authToken: string | null;
+  private readonly listeners = new Set<(matterId: string, reason: "erasure" | "ethical_wall") => void>();
+
+  constructor(options: { endpoint: string; authToken?: string | null }) {
+    let parsed: URL;
+    try {
+      parsed = new URL(options.endpoint.trim());
+    } catch {
+      throw new CryptoError("kms_error", "external_key_custody_endpoint_invalid");
+    }
+    if (parsed.username || parsed.password) {
+      throw new CryptoError("kms_error", "external_key_custody_credentials_in_url");
+    }
+    const isLocalHttp =
+      parsed.protocol === "http:" &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname.toLowerCase()) &&
+      localKeyCustodyAllowed();
+    if (parsed.protocol !== "https:" && !isLocalHttp) {
+      throw new CryptoError("kms_error", "external_key_custody_https_required");
+    }
+    this.baseUrl = parsed.toString().replace(/\/+$/, "");
+    this.authToken = options.authToken?.trim() || null;
+  }
+
+  private headers(): Record<string, string> {
+    const out: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
+    if (this.authToken) out.authorization = `Bearer ${this.authToken}`;
+    return out;
+  }
+
+  private async request(method: string, route: string, body?: Record<string, unknown>): Promise<Response> {
+    try {
+      return await fetch(`${this.baseUrl}${route}`, {
+        method,
+        headers: this.headers(),
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      throw new CryptoError("kms_error", "external_key_custody_unreachable");
+    }
+  }
+
+  async wrap(dek: Buffer, context: KeyCustodyContext): Promise<Buffer> {
+    if (dek.length !== AES_KEY_BYTES) throw new CryptoError("invalid_input", "dek_must_be_32_bytes");
+    const res = await this.request("POST", "/wrap", {
+      tenantId: normalizeUuid(context.tenantId),
+      matterId: normalizeUuid(context.matterId),
+      keyVersion: context.keyVersion,
+      dek: dek.toString("base64"),
+    });
+    if (!res.ok) throw new CryptoError("kms_error", "external_kms_wrap_failed");
+    const json = (await res.json().catch(() => null)) as { wrapped?: unknown } | null;
+    if (!json || typeof json.wrapped !== "string") throw new CryptoError("kms_error", "external_kms_wrap_invalid");
+    return Buffer.from(json.wrapped, "base64");
+  }
+
+  async unwrap(wrapped: Buffer, context: KeyCustodyContext): Promise<Buffer> {
+    const res = await this.request("POST", "/unwrap", {
+      tenantId: normalizeUuid(context.tenantId),
+      matterId: normalizeUuid(context.matterId),
+      keyVersion: context.keyVersion,
+      wrapped: wrapped.toString("base64"),
+    });
+    if (!res.ok) throw new CryptoError("kms_error", "external_kms_unwrap_failed");
+    const json = (await res.json().catch(() => null)) as { dek?: unknown } | null;
+    if (!json || typeof json.dek !== "string") throw new CryptoError("kms_error", "external_kms_unwrap_invalid");
+    const dek = Buffer.from(json.dek, "base64");
+    if (dek.length !== AES_KEY_BYTES) throw new CryptoError("kms_error", "external_kms_unwrap_invalid");
+    return dek;
+  }
+
+  async putExternalShare(matterId: string, keyVersion: number, share: Buffer): Promise<void> {
+    if (!isUuid(matterId) || !Number.isInteger(keyVersion) || keyVersion < 1) {
+      throw new CryptoError("invalid_input", "invalid_share_key");
+    }
+    const res = await this.request("PUT", `/shares/${normalizeUuid(matterId)}/${keyVersion}`, {
+      share: share.toString("base64"),
+    });
+    if (!res.ok) throw new CryptoError("kms_error", "external_share_put_failed");
+  }
+
+  async getExternalShare(matterId: string, keyVersion: number): Promise<Buffer | null> {
+    if (!isUuid(matterId) || !Number.isInteger(keyVersion) || keyVersion < 1) {
+      throw new CryptoError("invalid_input", "invalid_share_key");
+    }
+    const res = await this.request("GET", `/shares/${normalizeUuid(matterId)}/${keyVersion}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new CryptoError("kms_error", "external_share_get_failed");
+    const json = (await res.json().catch(() => null)) as { share?: unknown } | null;
+    if (!json || typeof json.share !== "string") throw new CryptoError("share_ext_missing", "external_share_missing");
+    return Buffer.from(json.share, "base64");
+  }
+
+  async deleteExternalShare(matterId: string, keyVersion: number): Promise<void> {
+    if (!isUuid(matterId) || !Number.isInteger(keyVersion) || keyVersion < 1) {
+      throw new CryptoError("invalid_input", "invalid_share_key");
+    }
+    const res = await this.request("DELETE", `/shares/${normalizeUuid(matterId)}/${keyVersion}`);
+    if (!res.ok && res.status !== 404) throw new CryptoError("kms_error", "external_share_delete_failed");
+    this.emitEviction(matterId, "erasure");
+  }
+
+  async deleteAllExternalShares(matterId: string): Promise<void> {
+    if (!isUuid(matterId)) throw new CryptoError("invalid_input", "invalid_matter_id");
+    const res = await this.request("DELETE", `/shares/${normalizeUuid(matterId)}`);
+    if (!res.ok && res.status !== 404) throw new CryptoError("kms_error", "external_share_delete_failed");
+    this.emitEviction(matterId, "erasure");
+  }
+
+  emitEviction(matterId: string, reason: "erasure" | "ethical_wall"): void {
+    for (const listener of this.listeners) listener(matterId, reason);
+  }
+
+  subscribeEviction(listener: (matterId: string, reason: "erasure" | "ethical_wall") => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
+
+let cachedDefaultKeyCustody: { key: string; custody: KeyCustodyPort } | null = null;
+
+function resolveLocalMasterKey(): Buffer {
+  const configured = process.env.PATENT_LOCAL_KMS_MASTER_KEY_HEX?.trim();
+  if (configured) {
+    if (!/^[0-9a-f]{64}$/i.test(configured)) {
+      throw new CryptoError("kms_error", "local_kms_master_key_invalid");
+    }
+    return Buffer.from(configured, "hex");
+  }
+  const seed = process.env.PATENT_LOCAL_DEV_SEED?.trim() || "patent-studio-local-kms-master-v1";
+  return createHash("sha256").update(`patent-local-kms-master-v1|${seed}`, "utf8").digest();
+}
+
+export function getDefaultKeyCustody(): KeyCustodyPort {
+  const endpoint = process.env.PATENT_KEY_CUSTODY_ENDPOINT?.trim();
+  if (endpoint) {
+    const authToken = process.env.PATENT_KEY_CUSTODY_AUTH_TOKEN?.trim() || "";
+    const cacheKey = `http|${endpoint}|${authToken}`;
+    if (cachedDefaultKeyCustody?.key === cacheKey) return cachedDefaultKeyCustody.custody;
+    const custody = new HttpExternalKeyCustody({ endpoint, authToken });
+    cachedDefaultKeyCustody = { key: cacheKey, custody };
+    return custody;
+  }
+  if (localKeyCustodyAllowed()) {
+    const dir = path.resolve(
+      /*turbopackIgnore: true*/ (process.env.PATENT_LOCAL_KEY_CUSTODY_DIR?.trim() || path.join(os.tmpdir(), "patent-studio-key-custody")),
+    );
+    const masterKey = resolveLocalMasterKey();
+    const cacheKey = `fs|${dir}|${masterKey.toString("hex")}`;
+    if (cachedDefaultKeyCustody?.key === cacheKey) {
+      masterKey.fill(0);
+      return cachedDefaultKeyCustody.custody;
+    }
+    const custody = new FileSystemKeyCustody({ dir, masterKey });
+    masterKey.fill(0);
+    cachedDefaultKeyCustody = { key: cacheKey, custody };
+    return custody;
+  }
+  throw new CryptoError("kms_error", "external_key_custody_required");
+}
+
+export async function loadDekOnClient(
+  client: PoolClient,
+  input: {
+    tenantId: string;
+    matterId: string;
+    keyVersion?: number;
+    keyCustody?: KeyCustodyPort;
+    cache?: DekCache;
+  },
+): Promise<{ dek: Buffer; keyVersion: number }> {
+  const custody = input.keyCustody ?? getDefaultKeyCustody();
+  let version = input.keyVersion;
+  if (!version) {
+    const activeRes = await client.query<{ key_version: number }>(
+      "SELECT key_version FROM patent.matter_dek_shares WHERE tenant_id = $1 AND matter_id = $2 AND status = 'active' ORDER BY key_version DESC LIMIT 1",
+      [input.tenantId, input.matterId],
+    );
+    version = activeRes.rows[0]?.key_version;
+  }
+  if (!version) throw new CryptoError("share_ext_missing", "matter_key_missing");
+  const cached = input.cache?.get(input.matterId, version);
+  if (cached) return { dek: cached, keyVersion: version };
+  const shareRes = await client.query<ShareRow>(
+    `SELECT key_version, share_neon, status FROM patent.matter_dek_shares
+      WHERE tenant_id = $1 AND matter_id = $2 AND key_version = $3`,
+    [input.tenantId, input.matterId, version],
+  );
+  const share = shareRes.rows[0];
+  if (!share || share.status === "erased") throw new CryptoError("share_ext_missing", "key_share_erased");
+  const external = await custody.getExternalShare(input.matterId, version);
+  if (!external) throw new CryptoError("share_ext_missing", "external_share_missing");
+  const wrapped = xorShares(Buffer.from(share.share_neon), external);
+  let dek: Buffer;
+  try {
+    dek = await custody.unwrap(wrapped, { tenantId: input.tenantId, matterId: input.matterId, keyVersion: version });
+  } catch (error) {
+    if (error instanceof CryptoError) throw error;
+    throw new CryptoError("kms_error");
+  }
+  input.cache?.set(input.matterId, version, dek);
+  return { dek, keyVersion: version };
+}
+
+export async function ensureMatterKeyOnClient(
+  client: PoolClient,
+  input: {
+    tenantId: string;
+    matterId: string;
+    at: Date;
+    keyCustody?: KeyCustodyPort;
+    cache?: DekCache;
+  },
+): Promise<{ keyVersion: number; dek: Buffer }> {
+  const custody = input.keyCustody ?? getDefaultKeyCustody();
+  const activeRes = await client.query<{ key_version: number }>(
+    "SELECT key_version FROM patent.matter_dek_shares WHERE tenant_id = $1 AND matter_id = $2 AND status = 'active' ORDER BY key_version DESC LIMIT 1",
+    [input.tenantId, input.matterId],
+  );
+  const existing = activeRes.rows[0]?.key_version;
+  if (existing) {
+    return loadDekOnClient(client, {
+      tenantId: input.tenantId,
+      matterId: input.matterId,
+      keyVersion: existing,
+      keyCustody: custody,
+      cache: input.cache,
+    });
+  }
+  const versionRes = await client.query<{ next: number }>(
+    "SELECT COALESCE(MAX(key_version), 0) + 1 AS next FROM patent.matter_dek_shares WHERE tenant_id = $1 AND matter_id = $2",
+    [input.tenantId, input.matterId],
+  );
+  const keyVersion = versionRes.rows[0]?.next ?? 1;
+  const dek = randomBytes(AES_KEY_BYTES);
+  const wrapped = await custody.wrap(dek, { tenantId: input.tenantId, matterId: input.matterId, keyVersion });
+  const mask = randomBytes(wrapped.length);
+  const shareExt = xorShares(wrapped, mask);
+  await custody.putExternalShare(input.matterId, keyVersion, shareExt);
+  await client.query(
+    `INSERT INTO patent.matter_dek_shares
+       (tenant_id, matter_id, key_version, share_neon, status, created_at)
+     VALUES ($1, $2, $3, $4, 'active', $5)`,
+    [input.tenantId, input.matterId, keyVersion, mask, input.at.toISOString()],
+  );
+  input.cache?.set(input.matterId, keyVersion, dek);
+  return { keyVersion, dek };
 }
 
 export class InMemoryBlobStorage implements BlobStoragePort {
@@ -452,12 +842,20 @@ function parseBlobEnvelope(envelope: Buffer): { nonce: Buffer; authTag: Buffer; 
 
 export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, options: CryptoOptions = {}) {
   const now = options.now ?? (() => new Date());
-  const keyCustody = options.keyCustody ?? new InMemoryKeyCustody();
+  let resolvedKeyCustody: KeyCustodyPort | undefined = options.keyCustody;
   const storage = options.storage ?? new InMemoryBlobStorage();
   const workos = options.workos ?? new RecordingWorkosPurgePort();
   const cache = options.cache ?? new DekCache(now, { maxTtlMs: options.cacheTtlMs });
 
-  const unsubscribe = keyCustody.subscribeEviction?.((matterId) => cache.evict(matterId));
+  let unsubscribe: (() => void) | undefined = resolvedKeyCustody?.subscribeEviction?.((matterId) => cache.evict(matterId));
+
+  function resolveKeyCustody(): KeyCustodyPort {
+    if (!resolvedKeyCustody) {
+      resolvedKeyCustody = getDefaultKeyCustody();
+      unsubscribe = resolvedKeyCustody.subscribeEviction?.((matterId) => cache.evict(matterId));
+    }
+    return resolvedKeyCustody;
+  }
 
   async function actor(): Promise<Actor> {
     const identity = requireVerifiedUser(await readIdentity().catch(() => null));
@@ -533,29 +931,13 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
     matterId: string,
     keyVersion?: number,
   ): Promise<{ dek: Buffer; keyVersion: number }> {
-    const version = keyVersion ?? await activeKeyVersion(client, matterId);
-    if (!version) throw new CryptoError("share_ext_missing", "matter_key_missing");
-    const cached = cache.get(matterId, version);
-    if (cached) return { dek: cached, keyVersion: version };
-    const shareRes = await client.query<ShareRow>(
-      `SELECT key_version, share_neon, status FROM patent.matter_dek_shares
-        WHERE tenant_id = $1 AND matter_id = $2 AND key_version = $3`,
-      [current.tenantId, matterId, version],
-    );
-    const share = shareRes.rows[0];
-    if (!share || share.status === "erased") throw new CryptoError("share_ext_missing", "key_share_erased");
-    const external = await keyCustody.getExternalShare(matterId, version);
-    if (!external) throw new CryptoError("share_ext_missing", "external_share_missing");
-    const wrapped = xorShares(Buffer.from(share.share_neon), external);
-    let dek: Buffer;
-    try {
-      dek = await keyCustody.unwrap(wrapped, { tenantId: current.tenantId, matterId, keyVersion: version });
-    } catch (error) {
-      if (error instanceof CryptoError) throw error;
-      throw new CryptoError("kms_error");
-    }
-    cache.set(matterId, version, dek);
-    return { dek, keyVersion: version };
+    return loadDekOnClient(client, {
+      tenantId: current.tenantId,
+      matterId,
+      keyVersion,
+      keyCustody: resolveKeyCustody(),
+      cache,
+    });
   }
 
   async function createNewKey(
@@ -564,16 +946,17 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
     matterId: string,
     at: Date,
   ): Promise<{ keyVersion: number; dek: Buffer }> {
+    const custody = resolveKeyCustody();
     const versionRes = await client.query<{ next: number }>(
       "SELECT COALESCE(MAX(key_version), 0) + 1 AS next FROM patent.matter_dek_shares WHERE tenant_id = $1 AND matter_id = $2",
       [current.tenantId, matterId],
     );
     const keyVersion = versionRes.rows[0]?.next ?? 1;
     const dek = randomBytes(AES_KEY_BYTES);
-    const wrapped = await keyCustody.wrap(dek, { tenantId: current.tenantId, matterId, keyVersion });
+    const wrapped = await custody.wrap(dek, { tenantId: current.tenantId, matterId, keyVersion });
     const mask = randomBytes(wrapped.length);
     const shareExt = xorShares(wrapped, mask);
-    await keyCustody.putExternalShare(matterId, keyVersion, shareExt);
+    await custody.putExternalShare(matterId, keyVersion, shareExt);
     await client.query(
       `INSERT INTO patent.matter_dek_shares
          (tenant_id, matter_id, key_version, share_neon, status, created_at)
@@ -665,7 +1048,9 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
 
   const operations = {
     cache,
-    keyCustody,
+    get keyCustody(): KeyCustodyPort {
+      return resolveKeyCustody();
+    },
     storage,
     workos,
 
@@ -677,7 +1062,7 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
     notifyEthicalWallChange(matterId: string): void {
       if (!isUuid(matterId)) throw new CryptoError("invalid_input", "invalid_matter_id");
       cache.evict(matterId);
-      keyCustody.emitEviction?.(matterId, "ethical_wall");
+      resolvedKeyCustody?.emitEviction?.(matterId, "ethical_wall");
     },
 
     async ensureMatterKey(matterId: string): Promise<{ matterId: string; keyVersion: number }> {
@@ -947,6 +1332,7 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
             RETURNING blob_id`,
           [at.toISOString(), current.tenantId, matterId, blobKey],
         );
+        if (!res.rows[0]) return { deleted: false };
         await storage.delete(storageKey(current.tenantId, matterId, blobKey));
         return { deleted: Boolean(res.rows[0]) };
       });
@@ -958,6 +1344,7 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
       keyVersion: number;
       reencryptedRecords: number;
       reencryptedBlobs: number;
+      reencryptedUploads: number;
     }> {
       if (!isUuid(matterId)) throw new CryptoError("invalid_input", "invalid_matter_id");
       const reason = input.reason?.trim();
@@ -1015,6 +1402,42 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
           );
           reencryptedBlobs += 1;
         }
+        let reencryptedUploads = 0;
+        const hasUploadBlobs = await client.query<{ present: string | null }>(
+          "SELECT to_regclass('patent.matter_upload_blobs')::text AS present",
+        );
+        if (hasUploadBlobs.rows[0]?.present) {
+          const uploadRows = await client.query<{
+            upload_id: string;
+            ciphertext: Buffer;
+            nonce: Buffer;
+            auth_tag: Buffer;
+            key_version: number;
+          }>(
+            `SELECT upload_id, ciphertext, nonce, auth_tag, key_version
+               FROM patent.matter_upload_blobs
+              WHERE tenant_id = $1 AND matter_id = $2
+                AND encryption_scheme = 'matter_dek_v1'
+                AND extraction_status = 'extracted'
+                AND key_version = $3`,
+            [current.tenantId, matterId, previousVersion],
+          );
+          for (const row of uploadRows.rows) {
+            const oldDek = (await loadDek(client, current, matterId, row.key_version)).dek;
+            const uploadAad = `${current.tenantId}|${matterId}|${row.upload_id}`.toLowerCase();
+            const plaintext = aesGcmDecrypt(
+              oldDek, Buffer.from(row.nonce), Buffer.from(row.ciphertext), Buffer.from(row.auth_tag), uploadAad,
+            );
+            const encrypted = aesGcmEncrypt(newDek, plaintext, uploadAad);
+            await client.query(
+              `UPDATE patent.matter_upload_blobs
+                  SET key_version = $1, ciphertext = $2, nonce = $3, auth_tag = $4
+                WHERE tenant_id = $5 AND matter_id = $6 AND upload_id = $7`,
+              [keyVersion, encrypted.ciphertext, encrypted.nonce, encrypted.authTag, current.tenantId, matterId, row.upload_id],
+            );
+            reencryptedUploads += 1;
+          }
+        }
         await recordAudit(client, {
           tenantId: current.tenantId,
           matterId,
@@ -1022,10 +1445,10 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
           eventType: "dek_rotated",
           subjectId: matterId,
           reason,
-          details: { previousVersion, keyVersion, reencryptedRecords, reencryptedBlobs },
+          details: { previousVersion, keyVersion, reencryptedRecords, reencryptedBlobs, reencryptedUploads },
           createdAt: at,
         });
-        return { matterId, previousVersion, keyVersion, reencryptedRecords, reencryptedBlobs };
+        return { matterId, previousVersion, keyVersion, reencryptedRecords, reencryptedBlobs, reencryptedUploads };
       });
     },
 
@@ -1042,7 +1465,7 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
       const current = await actor();
       return runAs(current, async (client) => {
         await assertMatterInTenant(client, current, matterId);
-        const eligible = await canActOnHold(client, current, at);
+        const eligible = await canActOnHold(client, current, matterId);
         if (!eligible) throw new CryptoError("not_authorized_for_hold");
         const existing = await client.query<{ hold_id: string; activated_at: Date }>(
           "SELECT hold_id, activated_at FROM patent.litigation_holds WHERE matter_id = $1 AND status = 'active'",
@@ -1082,7 +1505,7 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
       });
     },
 
-    async releaseLitigationHold(matterId: string, input: { reason: string }): Promise<{
+    async releaseLitigationHold(matterId: string, input: { reason: string; holdId?: string }): Promise<{
       holdId: string;
       matterId: string;
       released: boolean;
@@ -1097,12 +1520,13 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
       return runAs(current, async (client) => {
         await assertMatterInTenant(client, current, matterId);
         const holdRes = await client.query<{ hold_id: string; status: string }>(
-          "SELECT hold_id, status FROM patent.litigation_holds WHERE matter_id = $1 AND status = 'active' FOR UPDATE",
-          [matterId],
+          `SELECT hold_id, status FROM patent.litigation_holds
+            WHERE matter_id = $1 AND status = 'active' AND ($2::uuid IS NULL OR hold_id = $2) FOR UPDATE`,
+          [matterId, input.holdId ?? null],
         );
         const hold = holdRes.rows[0];
         if (!hold) throw new CryptoError("hold_not_active");
-        const eligible = await canActOnHold(client, current, at);
+        const eligible = await canActOnHold(client, current, matterId);
         if (!eligible) throw new CryptoError("not_authorized_for_hold");
         if (current.tenantKind === "personal") {
           await recordAudit(client, {
@@ -1333,7 +1757,7 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
             "SELECT key_version FROM patent.matter_dek_shares WHERE tenant_id = $1 AND matter_id = $2",
             [current.tenantId, row.matter_id],
           );
-          await keyCustody.deleteAllExternalShares(row.matter_id);
+          await resolveKeyCustody().deleteAllExternalShares(row.matter_id);
           cache.evict(row.matter_id);
           await client.query(
             "UPDATE patent.matter_dek_shares SET status = 'erased', erased_at = $1 WHERE tenant_id = $2 AND matter_id = $3 AND status <> 'erased'",
@@ -1350,6 +1774,18 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
             "UPDATE patent.matter_blobs SET deleted_at = $1 WHERE tenant_id = $2 AND matter_id = $3 AND deleted_at IS NULL",
             [at.toISOString(), current.tenantId, row.matter_id],
           );
+          const hasUploadBlobs = await client.query<{ present: string | null }>(
+            "SELECT to_regclass('patent.matter_upload_blobs')::text AS present",
+          );
+          if (hasUploadBlobs.rows[0]?.present) {
+            await client.query(
+              `UPDATE patent.matter_upload_blobs
+                  SET extracted_text = NULL, ciphertext = ''::bytea,
+                      nonce = ''::bytea, auth_tag = ''::bytea, extraction_status = 'skipped'
+                WHERE tenant_id = $1 AND matter_id = $2 AND extraction_status <> 'skipped'`,
+              [current.tenantId, row.matter_id],
+            );
+          }
           const requestedAt = new Date(row.deletion_requested_at);
           const purged = await workos.purgeMatter({
             tenantId: current.tenantId,
@@ -1529,20 +1965,12 @@ export function makeCryptoOperations(pool: Pool, readIdentity: ReadIdentity, opt
     },
   };
 
-  async function canActOnHold(client: PoolClient, current: Actor, at: Date): Promise<boolean> {
-    if (current.tenantKind === "personal") {
-      return current.personalOwnerUserId === current.userId;
-    }
-    if (current.orgRole === "tenant_admin") return true;
-    if (current.orgRole === "tenant_owner") return false;
-    const verified = await client.query<{ ok: boolean }>(
-      `SELECT (
-         patent.is_verified_practitioner($1, $2, 'US', $3)
-         OR patent.is_verified_practitioner($1, $2, 'IN', $3)
-       ) AS ok`,
-      [current.tenantId, current.userId, at.toISOString()],
+  async function canActOnHold(client: PoolClient, current: Actor, matterId: string): Promise<boolean> {
+    const result = await client.query<{ ok: boolean }>(
+      "SELECT patent.can_act_on_litigation_hold($1, $2) AS ok",
+      [current.tenantId, matterId],
     );
-    return Boolean(verified.rows[0]?.ok);
+    return result.rows[0]?.ok === true;
   }
 
   async function releaseHold(

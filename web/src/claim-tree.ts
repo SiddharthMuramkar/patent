@@ -1063,19 +1063,26 @@ export function makeClaimTreeOperations(pool: Pool, readIdentity: ReadIdentity, 
       if (body.confirmHumanFreeze !== true) {
         return failure(422, "Explicit human Claim Freeze confirmation is required.");
       }
-      const jurisdictions = Array.isArray(body.jurisdictions) ? body.jurisdictions.map(String) : [...defaultJurisdictions];
       const feeAcknowledgment = isRecord(body.feeAcknowledgment) ? body.feeAcknowledgment : null;
-      const gateChecks = isRecord(body.gateChecks) ? body.gateChecks : {};
       const at = now();
       try {
         return await withTenantContext(pool, { tenantId: auth.tenantId, userId: auth.userId, now: at }, async (client) => {
           const latest = await loadLatestKg(client, auth.tenantId, matterId);
           if (!latest) return failure(409, "Create a Disclosure KG revision first.");
+          const gate = await client.query<{ status: string; facts: JsonObject }>(
+            "SELECT status, facts FROM patent.compliance_gates WHERE matter_id = $1 AND tenant_id = $2",
+            [matterId, auth.tenantId],
+          );
+          if (gate.rows[0]?.status !== "cleared") {
+            return failure(409, "Complete the matter compliance declarations before freezing claims.");
+          }
+          const intended = gate.rows[0].facts.intendedJurisdictions;
+          const jurisdictions = Array.isArray(intended) ? intended.map(String) : [...defaultJurisdictions];
           const kg = normalizeDisclosureKG(latest.document);
           const tree = normalizeClaimTree(body.claimTree ?? body.tree);
           let waiver: JsonObject | null = null;
           const preliminary = claimFreezeGate(tree, latest.document, {
-            gateChecks, feeAcknowledgment, jurisdictions, waiver: null,
+            feeAcknowledgment, jurisdictions, waiver: null,
           });
           if (preliminary.passed !== true && isRecord(body.waiverRequest)) {
             const detect = (preliminary.checks as JsonObject).detectability as JsonObject;
@@ -1100,7 +1107,7 @@ export function makeClaimTreeOperations(pool: Pool, readIdentity: ReadIdentity, 
             }
           }
           const report = claimFreezeGate(tree, latest.document, {
-            gateChecks, feeAcknowledgment, jurisdictions, waiver,
+            feeAcknowledgment, jurisdictions, waiver,
           });
           if (report.passed !== true) {
             return reply({ error: "Claim Freeze is blocked.", findings: report.hardBlocks, report }, 409);

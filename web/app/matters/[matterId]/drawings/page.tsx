@@ -28,12 +28,12 @@ export default async function MatterDrawingsPage({
   return (
     <MatterShell
       matterId={matter.matterId}
-      matterTitle={matter.title}
+      matterTitle={matter.title} isSample={matter.isSample}
       active="drawings"
       user={session.user}
       runtime={getRuntimeStatus()}
     >
-      <DrawingsStage matterId={matter.matterId} matterTitle={matter.title} />
+      <DrawingsStage isSample={matter.isSample} matterId={matter.matterId} matterTitle={matter.title} />
     </MatterShell>
   );
 }

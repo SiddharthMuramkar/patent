@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { ReadIdentity, UserIdentity } from "./access";
-import { provisionContext, recordAudit, requireVerifiedIdentity, withTenantContext, type TenantContext } from "./tenancy";
+import { isUuid, provisionContext, recordAudit, requireVerifiedIdentity, withTenantContext, type TenantContext } from "./tenancy";
 
 // ---------------------------------------------------------------------------
 // Canonical JSON, hashing, response helpers and errors
@@ -2610,8 +2610,36 @@ export function createProfileBase(pool: Pool, readIdentity: ReadIdentity, option
           if (classified.kind === "scope_changing") {
             const revision = isRecord(input.claimRevision) ? input.claimRevision : null;
             if (!revision || revision.humanRefreezeConfirmed !== true || revision.reverificationStatus !== "passed"
-              || !isNonEmptyString(revision.reverificationRef, 200)) {
+              || !isUuid(revision.reverificationRef)) {
               throw new ProfileError(409, "scope_changing_variant_requires_new_claim_revision", "A scope-changing Claim Variant requires a new Claim Revision, human re-freeze, and full re-verification.", { reasons: classified.reasons });
+            }
+            const verified = await client.query<{ claim_tree: unknown }>(
+              `SELECT cr.claim_tree
+                 FROM patent.verification_runs vr
+                 JOIN patent.claim_revisions cr ON cr.revision_id = vr.claim_revision_id
+                 JOIN patent.spec_revisions sr ON sr.spec_revision_id = vr.spec_revision_id
+                 JOIN patent.verification_rounds rnd ON rnd.run_id = vr.run_id AND rnd.round_no = vr.current_round
+                WHERE vr.run_id = $1 AND vr.tenant_id = $2 AND vr.matter_id = $3
+                  AND vr.status = 'passed' AND rnd.verdict = 'PASS' AND rnd.spec_hash = sr.content_hash
+                  AND cr.is_frozen AND sr.claim_revision_id = cr.revision_id
+                  AND cr.tenant_id = $2 AND cr.matter_id = $3 AND sr.tenant_id = $2 AND sr.matter_id = $3
+                  AND NOT EXISTS (
+                    SELECT 1 FROM patent.verification_runs newer
+                     WHERE newer.spec_revision_id = vr.spec_revision_id AND newer.created_at > vr.created_at
+                  )`,
+              [revision.reverificationRef, matter.tenantId, matter.matterId],
+            );
+            const verifiedTree = verified.rows[0]?.claim_tree;
+            const verifiedClaims = isRecord(verifiedTree) && Array.isArray(verifiedTree.claims) ? verifiedTree.claims : [];
+            const exactClaims = verifiedClaims.length === variantClaims.length &&
+              variantClaims.every((claim, index) => {
+                const candidate = verifiedClaims[index];
+                return isRecord(candidate) && candidate.id === claim.id && candidate.number === claim.number &&
+                  candidate.text === claim.text && candidate.isIndependent === (claim.type === "independent") &&
+                  JSON.stringify(candidate.parentIds ?? []) === JSON.stringify(claim.dependsOn ?? []);
+              });
+            if (!exactClaims) {
+              throw new ProfileError(409, "scope_changing_variant_requires_new_claim_revision", "The supplied verification run does not prove that these exact variant claims were frozen and verified.");
             }
             newClaimRevisionId = randomUUID();
             await client.query(

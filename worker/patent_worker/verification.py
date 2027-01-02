@@ -1332,9 +1332,24 @@ def evaluate_axis_with_judge(
     return details
 
 
+_AXIS_PAYLOAD_KEYS: dict[str, tuple[str, ...]] = {
+    "detectability": ("detectability",),
+    "divided_infringement": ("divided_infringement", "dividedInfringement"),
+    "eligibility": ("eligibility",),
+    "enablement": ("enablement",),
+    "anti_parroting": ("anti_parroting", "antiParroting"),
+}
+
+
 def _axis_payload_for_judge(axis: str, payload: JsonObject) -> JsonObject:
     # Send only the bounded axis facts to the outer model edge.
-    return {axis: payload.get(axis, {})}
+    keys = _AXIS_PAYLOAD_KEYS.get(axis, (axis,))
+    axis_data: Any = {}
+    for key in keys:
+        if key in payload:
+            axis_data = payload[key]
+            break
+    return {axis: axis_data}
 
 
 def run_layer2(
@@ -1780,23 +1795,48 @@ def run_verification_loop(
                     "claimId": claim.get("id", ""), "tag": tag,
                     "score": 0.80 if tag != "server_blackbox" else 0.40,
                 })
+            spec_paragraphs = [
+                str(p.get("text", "")).strip()
+                for sec in (work_assembly.get("sections") or [])
+                for p in (sec.get("paragraphs") or [])
+                if str(p.get("text", "")).strip()
+            ]
+            spec_excerpt = " ".join(spec_paragraphs)[:4000]
+            eligible_node_count = len(kg_model.eligible_nodes())
             base_payload: JsonObject = {
-                "detectability": {"claims": detect_claims},
-                "dividedInfringement": {"singleActorClean": True, "dividedActorsCount": 1},
+                "detectability": {
+                    "claims": detect_claims,
+                    "specExcerpt": spec_excerpt,
+                    "eligibleNodeCount": eligible_node_count,
+                },
+                "dividedInfringement": {
+                    "singleActorClean": True,
+                    "dividedActorsCount": 1,
+                    "specExcerpt": spec_excerpt,
+                },
                 "eligibility": {
                     "purelyBusinessMentalMath": False,
                     "practicalApplicationBeyondGeneric": True,
                     "india10_4StepByStep": True,
-                    "technicalEffectGrounded": True,
+                    "technicalEffectGrounded": eligible_node_count > 0,
+                    "specExcerpt": spec_excerpt,
+                    "eligibleNodeCount": eligible_node_count,
                 },
-                "enablement": {"unmappedFunctionalTermsCount": len(l1["functionalTerms"]["unmapped"]),
-                               "criticalUndueExperimentationGaps": 0,
-                               "ungroundedMechanismElements": []},
-                "antiParroting": {"overlapScore": l1["overlap"]["score"],
-                                  "ungroundedLimitationsCount": 0,
-                                  "ungroundedAssertionsCount": 0,
-                                  "epoGoldStandardDerivable": True,
-                                  "mechanismBeyondClaimText": True},
+                "enablement": {
+                    "unmappedFunctionalTermsCount": len(l1["functionalTerms"]["unmapped"]),
+                    "criticalUndueExperimentationGaps": 0,
+                    "ungroundedMechanismElements": [],
+                    "eligibleNodeCount": eligible_node_count,
+                    "specExcerpt": spec_excerpt,
+                },
+                "antiParroting": {
+                    "overlapScore": l1["overlap"]["score"],
+                    "ungroundedLimitationsCount": 0,
+                    "ungroundedAssertionsCount": 0,
+                    "epoGoldStandardDerivable": True,
+                    "mechanismBeyondClaimText": True,
+                    "specExcerpt": spec_excerpt,
+                },
             }
             for key, value in (payload_overrides or {}).items():
                 if isinstance(value, dict) and isinstance(base_payload.get(key), dict):

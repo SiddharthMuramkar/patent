@@ -71,16 +71,18 @@ PATENT_TEST_ADMIN_DATABASE_URL=postgresql://postgres@127.0.0.1:55437/postgres \
   uv run --locked --directory worker python -m unittest discover -s tests
 
 # 3. TypeScript check & production Next.js build
-lockf -k /tmp/heavy.lock npm --prefix web run check
-lockf -k /tmp/heavy.lock npm --prefix web run build
+npm --prefix web run check
+npm --prefix web run build
 
 # 4. Web unit, DB-integration & live HTTP-route tests (174+ tests)
 PATENT_TEST_ADMIN_DATABASE_URL=postgresql://postgres@127.0.0.1:55437/postgres \
-  lockf -k /tmp/heavy.lock npm --prefix web test
+  npm --prefix web test
 
 # 5. Full Playwright Chromium + Axe WCAG A/AA + real PDF/DOCX/ICS E2E suite
 PATENT_TEST_ADMIN_DATABASE_URL=postgresql://postgres@127.0.0.1:55437/postgres \
   npm --prefix web run test:e2e
 ```
+
+The release-check CLI defaults to the real local Playwright studio journey. Its `--target fixture` runs isolated protocol simulations for regression testing, and `--target studio --base-url <origin>` runs a public HTTP smoke test. Neither fixture simulations nor public smoke tests establish hosted authentication, inference approval, or worker recovery.
 
 See [hosted pilot verification](docs/pilot-release.md) and [Studio domain cutover](docs/studio-release.md) for deployment procedures.

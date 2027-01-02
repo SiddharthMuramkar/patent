@@ -39,6 +39,7 @@ const secondaryTabs: Array<{ key: MatterSectionKey; label: string; slug: string 
 export function MatterShell({
   matterId,
   matterTitle,
+  isSample = false,
   active,
   user,
   runtime,
@@ -46,6 +47,7 @@ export function MatterShell({
 }: {
   matterId: string;
   matterTitle: string;
+  isSample?: boolean;
   active: MatterSectionKey;
   user: UserIdentity;
   runtime: RuntimeStatus;
@@ -60,7 +62,7 @@ export function MatterShell({
               <Link href="/workspace">Matters</Link>
               <span aria-hidden="true">/</span>
               <strong style={{ color: "var(--ink)" }}>{matterTitle}</strong>
-              <span className="ps-chip">{matterId.slice(0, 8)}</span>
+              {isSample && <span className="ps-badge ps-badge-demo">Practice sample</span>}
             </nav>
             <Link href="/workspace" className="ps-btn ps-btn-sm">
               ← All Matters

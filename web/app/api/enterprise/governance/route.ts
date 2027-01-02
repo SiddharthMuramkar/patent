@@ -104,13 +104,12 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  const action = typeof body?.action === "string" ? body.action : "";
-
   return withWorkosRequest(request, getWorkosConfig(), async (readIdentity) => {
     const identity = (await readIdentity()) as WorkosIdentity | null;
     if (!identity) return jsonError(401, "UNAUTHENTICATED", "Sign in to continue.");
     if (!requireVerifiedIdentity(identity)) return jsonError(403, "EMAIL_NOT_VERIFIED", "Verify your email to continue.");
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const action = typeof body?.action === "string" ? body.action : "";
     const pool = getWebDatabasePool();
     const now = new Date();
     const ctx = await provisionContext(pool, identity, now);
@@ -122,13 +121,24 @@ export async function POST(request: NextRequest) {
       }
       const reason = isNonEmptyText(body?.reason, 300) ? body.reason.trim() : "Updated via organization settings";
       const monthStart = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
-      return withTenantContext(pool, { tenantId: ctx.tenantId, userId: ctx.userId, now }, async (client) => {
-        const res = await client.query(
-          "SELECT * FROM patent.set_org_monthly_ceiling($1, $2::date, $3, $4, $5, $6)",
-          [ctx.tenantId, monthStart, ceiling, ctx.userId, reason, now.toISOString()],
-        );
-        return jsonOk({ monthlyCeilingUsd: ceiling, monthStart, result: res.rows[0] ?? null });
-      });
+      try {
+        return await withTenantContext(pool, { tenantId: ctx.tenantId, userId: ctx.userId, now }, async (client) => {
+          const res = await client.query(
+            "SELECT * FROM patent.set_org_monthly_ceiling($1, $2::date, $3, $4, $5, $6)",
+            [ctx.tenantId, monthStart, ceiling, ctx.userId, reason, now.toISOString()],
+          );
+          return jsonOk({ monthlyCeilingUsd: ceiling, monthStart, result: res.rows[0] ?? null });
+        });
+      } catch (error) {
+        const pgCode = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+        if (pgCode === "42501") {
+          return jsonError(403, "FORBIDDEN", "Only tenant owners, admins, or compliance actors can change the monthly spend ceiling.");
+        }
+        if (pgCode === "22023") {
+          return jsonError(422, "INVALID_CEILING", "Provide a valid spend ceiling and reason.");
+        }
+        return jsonError(503, "CEILING_UPDATE_FAILED", "Could not update monthly spend ceiling.");
+      }
     }
 
     if (action === "create_siem_subscription") {

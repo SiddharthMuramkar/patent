@@ -106,6 +106,7 @@ export function Landing({
 }) {
   const signedIn = Boolean(user && !publicOnly);
   const runtime = getRuntimeStatus();
+  const unavailable = runtime.engineMode === "unavailable";
   const primaryHref = publicOnly ? "/pilot-status" : signedIn ? "/workspace" : signUpPath();
   const primaryLabel = publicOnly ? "Studio status" : signedIn ? "Open Matters Dashboard" : "Get started free";
 
@@ -117,23 +118,23 @@ export function Landing({
 
       <div
         className="ps-runtime-bar"
-        data-mode={runtime.syntheticDemo ? "synthetic" : "zdr"}
+        data-mode={runtime.syntheticDemo || unavailable ? "synthetic" : "zdr"}
         role="region"
         aria-label="Drafting engine status"
       >
         <div className="ps-runtime-inner">
           <div className="ps-runtime-lead">
-            <span className={runtime.syntheticDemo ? "ps-badge ps-badge-demo" : "ps-badge ps-badge-zdr"}>
-              {runtime.syntheticDemo
+            <span className={runtime.syntheticDemo || unavailable ? "ps-badge ps-badge-demo" : "ps-badge ps-badge-info"}>
+              {unavailable ? "Drafting engine unavailable" : runtime.syntheticDemo
                 ? "Synthetic Demo Mode"
                 : runtime.engineMode === "openrouter_zdr"
-                  ? "US Audited ZDR · OpenRouter"
-                  : "US Audited ZDR · Vercel AI Gateway"}
+                  ? "OpenRouter configured"
+                  : "Vercel AI Gateway configured"}
             </span>
             <span>
-              {runtime.syntheticDemo
-                ? "Deterministic local demo engine active — drafts are synthetic for workflow review, never for filing."
-                : "US-only processing with Audited Zero Data Retention · Drafts are for human review, never legal advice."}
+              {unavailable ? "The drafting provider requires configuration." : runtime.syntheticDemo
+                ? "Practice with fictional invention data. Generated documents are for workflow review only."
+                : "Confidential inference requires verified US-only retention terms and explicit release approval."}
             </span>
           </div>
           <Link href="/legal/security" style={{ color: "inherit", fontWeight: 600 }}>
@@ -229,7 +230,7 @@ export function Landing({
               <span>
                 {signedIn
                   ? "Signed in · Isolated Mode A/B tenancy · Drafts require human review"
-                  : "US-only Audited ZDR or local Synthetic Demo · Drafts are for review, never legal advice"}
+                  : "Confidential drafting requires verified retention terms and approval. Practice mode uses fictional data."}
               </span>
             </p>
           </div>

@@ -39,8 +39,11 @@ def create_rpc_server(
     is_prod = (
         os.environ.get("NODE_ENV", "").lower() == "production"
         or os.environ.get("VERCEL_ENV", "").lower() == "production"
+        or os.environ.get("RENDER", "").lower() == "true"
+        or os.environ.get("PATENT_ENV", "").lower() == "production"
     )
-    if is_prod and not expected_secret:
+    non_loopback = host not in ("127.0.0.1", "localhost", "::1")
+    if (is_prod or non_loopback) and not expected_secret:
         raise RuntimeError("worker_rpc_secret_required_in_production")
 
     class Handler(BaseHTTPRequestHandler):

@@ -33,8 +33,24 @@
 
     <section id="auth" class="panel">
       <h2>Sign in</h2>
-      <button id="sign-in" type="button">Sign in with WorkOS AuthKit</button>
+      <button id="sign-in" type="button" disabled>Sign in with Patent Studio</button>
+      <details><summary>Use a short-lived workspace token</summary>
+        <label for="manual-token">Token from the Word review page</label>
+        <input id="manual-token" type="password" autocomplete="off" spellcheck="false" />
+        <button id="use-token" type="button">Connect with token</button>
+      </details>
+      <button id="sign-out" type="button" disabled>Sign out</button>
       <p id="auth-status" class="status" role="status"></p>
+    </section>
+    <section class="panel">
+      <h2>Working copy</h2>
+      <label for="matter-select">Matter</label>
+      <select id="matter-select" disabled><option value="">Choose…</option></select>
+      <label for="copy-select">Review copy</label>
+      <select id="copy-select" disabled><option value="">Choose…</option></select>
+      <button id="open-copy" type="button" disabled>Open review session</button>
+      <button id="issue-copy" type="button" disabled>Issue review copy</button>
+      <p id="session-status" class="status" role="status"></p>
     </section>
 
     <section class="panel">
@@ -54,6 +70,16 @@
       <button id="queue-offline" type="button">Queue local edit offline</button>
       <button id="flush-queue" type="button">Reconnect &amp; sync queue</button>
       <button id="rebase-local" type="button">Assisted rebase local changes</button>
+      <button id="sync-comments" type="button" disabled>Sync Word comments</button>
+      <label for="anchor-tag">Selected anchor</label>
+      <input id="anchor-tag" type="text" placeholder="P.0001" />
+      <button id="lock-anchor" type="button" disabled>Lock anchor for editing</button>
+      <section id="resolution-panel" hidden aria-label="Resolve document conflicts">
+        <p>Review the server's required anchor decisions.</p>
+        <pre id="resolution-details"></pre>
+        <label for="resolution-map">Explicit resolution map</label>
+        <textarea id="resolution-map" rows="5">{}</textarea>
+      </section>
       <p id="sync-status" class="status" role="status"></p>
     </section>
 

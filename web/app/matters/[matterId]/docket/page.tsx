@@ -20,8 +20,8 @@ export default async function MatterDocketPage({ params }: { params: Promise<{ m
   const matter = await loadAuthenticatedMatter(session.user, matterId);
   if (!matter) notFound();
   return (
-    <MatterShell matterId={matter.matterId} matterTitle={matter.title} active="docket" user={session.user} runtime={getRuntimeStatus()}>
-      <MatterDocketStage matterId={matter.matterId} />
+    <MatterShell matterId={matter.matterId} matterTitle={matter.title} isSample={matter.isSample} active="docket" user={session.user} runtime={getRuntimeStatus()}>
+      <MatterDocketStage isSample={matter.isSample} matterId={matter.matterId} />
     </MatterShell>
   );
 }

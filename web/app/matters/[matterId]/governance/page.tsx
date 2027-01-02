@@ -20,8 +20,8 @@ export default async function MatterGovernancePage({ params }: { params: Promise
   const matter = await loadAuthenticatedMatter(session.user, matterId);
   if (!matter) notFound();
   return (
-    <MatterShell matterId={matter.matterId} matterTitle={matter.title} active="governance" user={session.user} runtime={getRuntimeStatus()}>
-      <GovernanceStage matterId={matter.matterId} />
+    <MatterShell matterId={matter.matterId} matterTitle={matter.title} isSample={matter.isSample} active="governance" user={session.user} runtime={getRuntimeStatus()}>
+      <GovernanceStage isSample={matter.isSample} matterId={matter.matterId} />
     </MatterShell>
   );
 }

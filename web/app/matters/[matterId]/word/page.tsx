@@ -20,7 +20,7 @@ export default async function MatterWordPage({ params }: { params: Promise<{ mat
   const matter = await loadAuthenticatedMatter(session.user, matterId);
   if (!matter) notFound();
   return (
-    <MatterShell matterId={matter.matterId} matterTitle={matter.title} active="word" user={session.user} runtime={getRuntimeStatus()}>
+    <MatterShell matterId={matter.matterId} matterTitle={matter.title} isSample={matter.isSample} active="word" user={session.user} runtime={getRuntimeStatus()}>
       <WordAddinStage matterId={matter.matterId} />
     </MatterShell>
   );

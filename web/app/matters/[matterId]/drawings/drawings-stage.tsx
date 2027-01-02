@@ -34,14 +34,14 @@ const TEMPLATES = [
   { id: "state_machine", label: "State Machine Diagram" },
 ] as const;
 
-export function DrawingsStage({ matterId, matterTitle }: { matterId: string; matterTitle: string }) {
+export function DrawingsStage({ matterId, matterTitle, isSample }: { matterId: string; matterTitle: string; isSample: boolean }) {
   const [revisions, setRevisions] = useState<DrawingRevision[]>([]);
   const [refs, setRefs] = useState<RefNumeral[]>([]);
   const [template, setTemplate] = useState<string>("layered_stack");
   const [profile, setProfile] = useState<"US" | "PCT" | "INDIA">("US");
   const [title, setTitle] = useState(matterTitle);
-  const [applicant, setApplicant] = useState("Patent Studio Applicant");
-  const [nodeLines, setNodeLines] = useState("Feed Ramp\nOptical Sensor\nDiverter Valve\nFelt Stop");
+  const [applicant, setApplicant] = useState(isSample ? "Asha Rao" : "");
+  const [nodeLines, setNodeLines] = useState(isSample ? "Feed Ramp\nOptical Sensor\nDiverter Valve\nFelt Stop" : "");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
   const [handoffInfo, setHandoffInfo] = useState<{ handoffId: string; sheetCount?: number } | null>(null);

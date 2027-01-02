@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Client } from "pg";
@@ -86,6 +88,8 @@ test("Live HTTP routes: health, 308 /privacy, auth 401, CSRF 403, cross-tenant R
 
   let workerProc: ChildProcess | null = null;
   let nextProc: ChildProcess | null = null;
+  const custodyDir = fs.mkdtempSync(path.join(os.tmpdir(), "patent-http-custody-"));
+  const kmsMasterHex = randomBytes(32).toString("hex");
 
   t.after(async () => {
     for (const proc of [nextProc, workerProc]) {
@@ -95,6 +99,7 @@ test("Live HTTP routes: health, 308 /privacy, auth 401, CSRF 403, cross-tenant R
         if (!proc.killed) proc.kill("SIGKILL");
       }
     }
+    fs.rmSync(custodyDir, { recursive: true, force: true });
     const dropClient = new Client({ connectionString: adminUrl });
     await dropClient.connect();
     await dropClient.query(
@@ -133,6 +138,8 @@ test("Live HTTP routes: health, 308 /privacy, auth 401, CSRF 403, cross-tenant R
         ...process.env,
         PATENT_ALLOW_LOCAL_DB: "1",
         PATENT_LLM_PROVIDER: "synthetic",
+        PATENT_LOCAL_KEY_CUSTODY_DIR: custodyDir,
+        PATENT_LOCAL_KMS_MASTER_KEY_HEX: kmsMasterHex,
         PATENT_WORKER_DATABASE_URL: dbUrlFor("patent_worker", "patent_worker_local"),
         PATENT_WORKER_RPC_SECRET: rpcSecret,
       },
@@ -151,6 +158,8 @@ test("Live HTTP routes: health, 308 /privacy, auth 401, CSRF 403, cross-tenant R
         PATENT_ALLOW_LOCAL_DB: "1",
         PATENT_ACCESS_MODE: "open",
         PATENT_LLM_PROVIDER: "synthetic",
+        PATENT_LOCAL_KEY_CUSTODY_DIR: custodyDir,
+        PATENT_LOCAL_KMS_MASTER_KEY_HEX: kmsMasterHex,
         PATENT_E2E_TEST_AUTH_SECRET: e2eSecret,
         PATENT_WEB_DATABASE_URL: dbUrlFor("patent_web", "patent_web_local"),
         PATENT_DATABASE_URL: dbUrlFor("patent_web", "patent_web_local"),
@@ -219,25 +228,125 @@ test("Live HTTP routes: health, 308 /privacy, auth 401, CSRF 403, cross-tenant R
     assert.equal(denied.status, 404, `Cross-tenant GET ${suffix} must be 404`);
   }
 
-  // 6. Real .ics download
+  // 6. Real .ics download + cross-tenant matterId filter returns 404
   const icsRes = await fetch(`${base}/api/docket/ics`, { headers: { cookie: cookieA } });
   assert.equal(icsRes.status, 200);
   assert.match(String(icsRes.headers.get("content-type")), /text\/calendar/);
   const icsText = await icsRes.text();
   assert.ok(icsText.includes("BEGIN:VCALENDAR"));
+  const crossIcs = await fetch(`${base}/api/docket/ics?matterId=${matterId}`, { headers: { cookie: cookieB } });
+  assert.equal(crossIcs.status, 404, "Cross-tenant ICS matterId filter must return 404");
 
-  // 7. Hosted Word Add-in CSP + memory-only bearer token mint
+  // 7. Hosted Word Add-in CSP (no X-Frame-Options: DENY, same-origin referrer, no unsafe-inline) + memory-only bearer token mint + bearer self-renewal rejected
   const tpRes = await fetch(`${base}/word-addin/taskpane.html`);
   assert.equal(tpRes.status, 200);
-  assert.match(String(tpRes.headers.get("content-security-policy")), /appsforoffice\.microsoft\.com/);
+  const tpCsp = String(tpRes.headers.get("content-security-policy"));
+  assert.match(tpCsp, /default-src 'none'/);
+  assert.match(tpCsp, /frame-src 'none'/);
+  assert.match(tpCsp, /appsforoffice\.microsoft\.com/);
+  assert.doesNotMatch(tpCsp, /unsafe-inline/);
+  assert.equal(tpRes.headers.get("x-frame-options"), null, "/word-addin/* must not send X-Frame-Options: DENY");
+  assert.equal(tpRes.headers.get("referrer-policy"), "same-origin");
+  const rootRes = await fetch(`${base}/`);
+  assert.equal(rootRes.headers.get("x-frame-options"), "DENY");
   const tokRes = await fetch(`${base}/api/word-addin/token`, {
     method: "POST",
     headers: headersA,
     body: JSON.stringify({ matterId }),
   });
   assert.equal(tokRes.status, 201);
+  const tokJson = (await tokRes.json()) as { accessToken: string; expiresIn: number };
+  assert.ok(tokJson.accessToken && tokJson.accessToken.startsWith("eyJ"), "Minted token must be a JWT");
+  const selfRenewNoOrigin = await fetch(`${base}/api/word-addin/token`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokJson.accessToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ matterId }),
+  });
+  assert.equal(selfRenewNoOrigin.status, 403, "Bearer token without same-origin must fail CSRF on /api/word-addin/token");
+  const selfRenewWithOrigin = await fetch(`${base}/api/word-addin/token`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokJson.accessToken}`, origin: base, "content-type": "application/json" },
+    body: JSON.stringify({ matterId }),
+  });
+  assert.equal(selfRenewWithOrigin.status, 401, "Word Add-in bearer token must not be allowed to self-renew");
 
-  // 8. Real Track A drawing via live Python Worker HTTP RPC -> real %PDF- download
+  // 7b. Complete onboarding for userA, then assert split-key DEK upload encryption & rotation end-to-end
+  const profRes = await fetch(`${base}/api/tenancy/profile`, {
+    method: "POST",
+    headers: headersA,
+    body: JSON.stringify({ residenceJurisdiction: "US" }),
+  });
+  assert.equal(profRes.status, 200);
+  const policiesRes = await fetch(`${base}/api/tenancy/compliance/policies`, { headers: { cookie: cookieA } });
+  assert.equal(policiesRes.status, 200);
+  const policies = (await policiesRes.json()) as Array<{ policyKey: string; jurisdiction: string; version: string }>;
+  const uplPolicy = policies.find((p) => p.policyKey === "upl_clickthrough" && p.jurisdiction === "US");
+  assert.ok(uplPolicy, "Active US UPL policy must exist");
+  const uplRes = await fetch(`${base}/api/tenancy/compliance/upl`, {
+    method: "POST",
+    headers: headersA,
+    body: JSON.stringify({ version: uplPolicy.version, attestation: { accepted: true } }),
+  });
+  assert.equal(uplRes.status, 201);
+
+  const secretPhrase = "SYNTHETIC_UPLOAD_BLOB_CIPHERTEXT_CHECK_98765";
+  const upRes = await fetch(`${base}/api/tenancy/matters/${matterId}/uploads`, {
+    method: "POST",
+    headers: headersA,
+    body: JSON.stringify({ filename: "notes.txt", contentType: "text/plain", contentText: secretPhrase }),
+  });
+  assert.equal(upRes.status, 201);
+
+  const checkDb = new Client({ connectionString: dbUrlFor(parsedAdmin.username || "postgres") });
+  await checkDb.connect();
+  const blobRow = await checkDb.query<{
+    ciphertext: Buffer;
+    nonce: Buffer;
+    auth_tag: Buffer;
+    key_version: number;
+    encryption_scheme: string;
+    extracted_text: string | null;
+  }>(
+    "SELECT ciphertext, nonce, auth_tag, key_version, encryption_scheme, extracted_text FROM patent.matter_upload_blobs WHERE matter_id = $1 LIMIT 1",
+    [matterId],
+  );
+  assert.equal(blobRow.rows.length, 1);
+  assert.equal(blobRow.rows[0].encryption_scheme, "matter_dek_v1");
+  assert.equal(blobRow.rows[0].key_version, 1);
+  assert.equal(blobRow.rows[0].extracted_text, null);
+  assert.ok(!blobRow.rows[0].ciphertext.includes(secretPhrase), "ciphertext must not contain plaintext");
+  assert.ok(!blobRow.rows[0].nonce.equals(Buffer.alloc(12)), "nonce must not be all-zero");
+  assert.ok(!blobRow.rows[0].auth_tag.equals(Buffer.alloc(16)), "auth_tag must not be all-zero");
+
+  const listBefore = await fetch(`${base}/api/tenancy/matters/${matterId}/uploads`, { headers: { cookie: cookieA } });
+  assert.equal(listBefore.status, 200);
+  const listBeforeJson = (await listBefore.json()) as { uploads: Array<{ previewText: string | null }> };
+  assert.ok(listBeforeJson.uploads[0]?.previewText?.includes(secretPhrase), "GET /uploads must decrypt v1 previewText");
+
+  const rotRes = await fetch(`${base}/api/tenancy/matters/${matterId}/governance`, {
+    method: "POST",
+    headers: headersA,
+    body: JSON.stringify({ action: "rotate_dek", reason: "HTTP route rotation test" }),
+  });
+  assert.equal(rotRes.status, 200);
+  const rotJson = (await rotRes.json()) as { keyVersion: number; reencryptedUploads: number };
+  assert.equal(rotJson.keyVersion, 2);
+  assert.equal(rotJson.reencryptedUploads, 1);
+
+  const blobAfter = await checkDb.query<{ key_version: number; encryption_scheme: string }>(
+    "SELECT key_version, encryption_scheme FROM patent.matter_upload_blobs WHERE matter_id = $1 LIMIT 1",
+    [matterId],
+  );
+  await checkDb.end();
+  assert.equal(blobAfter.rows[0].key_version, 2);
+  assert.equal(blobAfter.rows[0].encryption_scheme, "matter_dek_v1");
+
+  const listAfter = await fetch(`${base}/api/tenancy/matters/${matterId}/uploads`, { headers: { cookie: cookieA } });
+  assert.equal(listAfter.status, 200);
+  const listAfterJson = (await listAfter.json()) as { uploads: Array<{ previewText: string | null }> };
+  assert.ok(listAfterJson.uploads[0]?.previewText?.includes(secretPhrase), "GET /uploads must decrypt v2 previewText after rotation");
+
+  // 8. Real Track A drawing via live Python Worker HTTP RPC -> real %PDF- download + Reference Numeral labels
   const drawRes = await fetch(`${base}/api/tenancy/matters/${matterId}/drawings`, {
     method: "POST",
     headers: headersA,
@@ -263,4 +372,21 @@ test("Live HTTP routes: health, 308 /privacy, auth 401, CSRF 403, cross-tenant R
   const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
   assert.equal(pdfBuf.subarray(0, 5).toString("ascii"), "%PDF-");
   assert.ok(pdfBuf.byteLength > 1000);
+
+  const refsRes = await fetch(`${base}/api/tenancy/matters/${matterId}/drawings/references`, {
+    headers: { cookie: cookieA },
+  });
+  assert.equal(refsRes.status, 200);
+  const refsJson = (await refsRes.json()) as Array<{ refId: string; label?: string }>;
+  assert.ok(refsJson.some((r) => r.refId === "REF.0001" && r.label === "Feed Ramp"), "REF.0001 must return resolved label 'Feed Ramp'");
+  assert.ok(refsJson.some((r) => r.refId === "REF.0002" && r.label === "Optical Sensor"), "REF.0002 must return resolved label 'Optical Sensor'");
+
+  // 9. scripts/hosted_release_check.py --target studio passes against live Next.js server
+  const studioCheck = execFileSync(
+    "uv",
+    ["run", "--locked", "--directory", workerDir, "python", path.join(repoRoot, "scripts/hosted_release_check.py"), "--target", "studio", "--base-url", base],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  const studioJson = JSON.parse(studioCheck) as { status: string; checks: Array<{ name: string; status: string }> };
+  assert.equal(studioJson.status, "passed", studioCheck);
 });

@@ -29,16 +29,16 @@ function computeIdsSizeFee(count: number): { tier: string; feeUsd: number } {
   return { tier: ">200 references (37 CFR §1.17(v)(3))", feeUsd: 800 };
 }
 
-export function IdsStage({ matterId }: { matterId: string }) {
+export function IdsStage({ matterId, isSample }: { matterId: string; isSample: boolean }) {
   const [refs, setRefs] = useState<IdsRef[]>([]);
   const [counterparts, setCounterparts] = useState<Counterpart[]>([]);
   const [submissions, setSubmissions] = useState<Array<Record<string, unknown>>>([]);
-  const [docNumber, setDocNumber] = useState("US-2024-0198421-A1");
-  const [refTitle, setRefTitle] = useState("Optical Mineral Classifier");
+  const [docNumber, setDocNumber] = useState(isSample ? "US-2024-0198421-A1" : "");
+  const [refTitle, setRefTitle] = useState(isSample ? "Optical Mineral Classifier" : "");
   const [refKind, setRefKind] = useState("us_patent_publication");
   const [cpCountry, setCpCountry] = useState("EP");
-  const [cpAppNum, setCpAppNum] = useState("EP26154321.0");
-  const [cpDate, setCpDate] = useState("2026-02-15");
+  const [cpAppNum, setCpAppNum] = useState(isSample ? "EP26154321.0" : "");
+  const [cpDate, setCpDate] = useState(() => isSample ? new Date(Date.now() - 86_400_000).toISOString().slice(0, 10) : "");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
@@ -94,7 +94,7 @@ export function IdsStage({ matterId }: { matterId: string }) {
   }
 
   async function addCounterpart() {
-    if (!cpAppNum.trim()) return;
+    if (!cpAppNum.trim() || !cpDate) return;
     setBusy(true);
     setNotice(null);
     const res = await fetch(`/api/tenancy/matters/${matterId}/ids/counterparts`, {

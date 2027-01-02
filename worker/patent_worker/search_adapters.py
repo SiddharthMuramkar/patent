@@ -7,6 +7,7 @@ logged or placed in error messages; errors carry fixed codes only.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -203,9 +204,9 @@ def set_search_context(
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT set_config('app.search_tenant_id', %s, false), "
-            "set_config('app.search_actor_id', %s, false), "
-            "set_config('app.search_scope', %s, false)",
+            "SELECT set_config('app.search_tenant_id', %s, true), "
+            "set_config('app.search_actor_id', %s, true), "
+            "set_config('app.search_scope', %s, true)",
             (str(tenant_id), actor_user_id, scope),
         )
 
@@ -335,6 +336,8 @@ def _approval_row(conn: Any, approval_id: str) -> dict[str, Any]:
 def _require_explicit_approval(approval: Mapping[str, Any], tenant_id: str, now: datetime, provider: str) -> tuple[dict[str, list[str]], str, str, str | None]:
     if str(approval["tenant_id"]) != str(tenant_id):
         raise SearchAdapterError("approval_tenant_mismatch")
+    if approval["matter_id"] != approval["query_matter_id"]:
+        raise SearchAdapterError("approval_matter_mismatch")
     if approval["query_status"] not in ("approved", "dispatched"):
         raise SearchAdapterError("approval_not_approved")
     if not (approval["payload_approved"] and approval["endpoint_approved"] and approval["residency_approved"]):
@@ -487,7 +490,7 @@ async def _odp_dispatch(
             "accept": "application/json",
         }
         try:
-            async with httpx.AsyncClient(transport=transport, timeout=15.0, follow_redirects=False) as client:
+            async with httpx.AsyncClient(transport=transport, timeout=15.0, follow_redirects=False, trust_env=False) as client:
                 response = await client.request(
                     "POST", endpoint, headers=headers,
                     content=urlencode({k: str(v) for k, v in body.items()}).encode("ascii"),
@@ -556,7 +559,7 @@ async def _bigquery_dispatch(
     }
     headers = {"authorization": f"Bearer {token}", "content-type": "application/json", "accept": "application/json"}
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=20.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(transport=transport, timeout=20.0, follow_redirects=False, trust_env=False) as client:
             response = await client.post(BIGQUERY_ENDPOINT, headers=headers, json=body)
     except httpx.HTTPError as error:
         raise SearchAdapterError("provider_transport_error") from error
@@ -636,7 +639,7 @@ async def _epo_dispatch(
     )
     basic = base64.b64encode(f"{client_key}:{client_secret}".encode("utf-8")).decode("ascii")
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=20.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(transport=transport, timeout=20.0, follow_redirects=False, trust_env=False) as client:
             token_response = await client.post(
                 EPO_AUTH_ENDPOINT,
                 headers={
@@ -713,7 +716,7 @@ async def _parallel_search_dispatch(
     }
     headers = {"x-api-key": api_key, "content-type": "application/json", "accept": "application/json"}
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=20.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(transport=transport, timeout=20.0, follow_redirects=False, trust_env=False) as client:
             response = await client.post(PARALLEL_EU_SEARCH_ENDPOINT, headers=headers, json=body)
     except httpx.HTTPError as error:
         raise SearchAdapterError("provider_transport_error") from error
@@ -790,7 +793,7 @@ async def _parallel_extract_dispatch(
     body = {"urls": urls, "mode": "fast"}
     headers = {"x-api-key": api_key, "content-type": "application/json", "accept": "application/json"}
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=25.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(transport=transport, timeout=25.0, follow_redirects=False, trust_env=False) as client:
             response = await client.post(PARALLEL_EU_EXTRACT_ENDPOINT, headers=headers, json=body)
     except httpx.HTTPError as error:
         raise SearchAdapterError("provider_transport_error") from error
@@ -859,7 +862,7 @@ def _run_status_for_error(code: str) -> str:
         return "quota_limited"
     if code in {
         "parallel_payg_blocked", "us_eu_export_blocked", "inpass_manual_only",
-        "scrubber_rejected", "endpoint_not_allowed", "provider_mismatch",
+        "scrubber_rejected", "endpoint_not_allowed", "provider_mismatch", "search_scope_revoked",
     }:
         return "blocked"
     return "failed"
@@ -916,7 +919,7 @@ def _persist_hits(conn: Any, approval: Mapping[str, Any], run_id: str, hits: lis
     return hit_ids
 
 
-async def dispatch_approved_search(
+async def _dispatch_approved_search(
     conn: Any,
     approval_id: str,
     *,
@@ -936,6 +939,12 @@ async def dispatch_approved_search(
             approval, tenant_id, now, provider,
         )
         _validate_endpoint_for_provider(provider, endpoint)
+        with conn.cursor() as cur:
+            cur.execute("SELECT search.is_scope_authorized(%s, %s, %s)",
+                        (tenant_id, approval["approved_by_user_id"], approval.get("matter_id")))
+            scope = cur.fetchone()
+            if not scope or scope[0] is not True:
+                raise SearchAdapterError("search_scope_revoked")
         expected_residency = {
             "uspto_odp": "US",
             "google_patents_bigquery": "US",
@@ -999,3 +1008,59 @@ async def dispatch_approved_search(
             except Exception:
                 pass
         raise
+
+
+async def dispatch_approved_search(
+    conn: Any,
+    approval_id: str,
+    *,
+    tenant_id: str,
+    now: datetime,
+    transport: httpx.AsyncBaseTransport | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    # PgBouncer transaction pooling requires a transaction-local RLS scope.
+    error: SearchAdapterError | None = None
+    result: dict[str, Any] | None = None
+    with conn.transaction():
+        try:
+            result = await _dispatch_approved_search(
+                conn, approval_id, tenant_id=tenant_id, now=now,
+                transport=transport, environ=environ,
+            )
+        except SearchAdapterError as exc:
+            error = exc  # Commit usage and failure records before raising the fixed-code error.
+    if error is not None:
+        raise error
+    assert result is not None
+    return result
+
+
+def run_search_once(
+    conn: Any, *, now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    """Claim and dispatch one explicitly approved query through the isolated search role."""
+    at = now or datetime.now(timezone.utc)
+    with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT * FROM search.claim_dispatch_approval(%s)", (at,))
+        claimed = cur.fetchone()
+    if not claimed:
+        return False
+    tenant_id, approval_id = str(claimed["tenant_id"]), str(claimed["approval_id"])
+    try:
+        asyncio.run(dispatch_approved_search(conn, approval_id, tenant_id=tenant_id, now=at,
+                                             transport=transport, environ=environ))
+    except SearchAdapterError as exc:
+        # A failed or expired dispatch is terminal; a fresh explicit approval is needed.
+        with conn.transaction():
+            set_search_context(conn, tenant_id)
+            with conn.cursor() as cur:
+                approval = _approval_row(conn, approval_id)
+                cur.execute("""SELECT 1 FROM search.search_runs WHERE approval_id=%s""", (approval_id,))
+                if cur.fetchone() is None:
+                    _record_run(conn, approval, status=_run_status_for_error(exc.code), now=at, error_code=exc.code)
+                cur.execute("""UPDATE search.search_queries SET status='rejected'
+                    WHERE tenant_id=%s AND query_id=%s AND status='dispatched'""", (tenant_id, str(approval["query_id"])))
+    return True

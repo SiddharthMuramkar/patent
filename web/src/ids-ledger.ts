@@ -988,31 +988,41 @@ export function makeIdsLedgerOperations(
       }
     },
 
-    async purgeExpiredEphemeralOutputs(): Promise<Response> {
+    async purgeExpiredEphemeralOutputs(matterId?: string): Promise<Response> {
       const auth = await actorContext();
       if ("denied" in auth) return auth.denied;
+      if (matterId !== undefined && !isUuid(matterId)) return failure(404, "Matter not found.");
       const at = now();
       try {
         return await withTenantContext(pool, { tenantId: auth.tenantId, userId: auth.userId, now: at }, async (client) => {
+          if (matterId) {
+            const matter = await client.query<{ writable: boolean }>(
+              `SELECT patent.can_write_matter(tenant_id, matter_id) AS writable FROM patent.matters WHERE matter_id = $1`,
+              [matterId],
+            );
+            if (!matter.rows[0]) return failure(404, "Matter not found.");
+            if (!matter.rows[0].writable) return failure(403, "You do not have permission to purge this matter.");
+          }
           const due = await client.query<{ output_id: string; prose: string; matter_id: string }>(
             `SELECT output_id, prose, matter_id
                FROM patent.ephemeral_review_outputs
-              WHERE purged_at IS NULL AND purge_after <= $1
+              WHERE purged_at IS NULL AND purge_after <= $1 AND ($2::uuid IS NULL OR matter_id = $2)
               ORDER BY created_at, output_id`,
-            [at.toISOString()],
+            [at.toISOString(), matterId ?? null],
           );
           let purged = 0;
           let skippedHeld = 0;
           const extracted = new Set<string>();
           for (const output of due.rows) {
             const identifiers = extractPriorArtIdentifiers(output.prose);
-            for (const identifier of identifiers) extracted.add(identifier);
             const result = await client.query<{ purged: boolean }>(
               "SELECT patent.complete_ephemeral_purge($1, $2, $3) AS purged",
               [output.output_id, JSON.stringify(identifiers), at.toISOString()],
             );
-            if (result.rows[0]?.purged) purged += 1;
-            else skippedHeld += 1;
+            if (result.rows[0]?.purged) {
+              purged += 1;
+              for (const identifier of identifiers) extracted.add(identifier);
+            } else skippedHeld += 1;
           }
           return reply({
             purged,

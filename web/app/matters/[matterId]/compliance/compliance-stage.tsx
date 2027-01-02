@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Callout, Card, PageHeader } from "../../../components/ui";
+import type { ApplicantDeclaration, DisclosureDeclaration, InventorDeclaration, LocusDeclaration } from "../../../../src/compliance-gate";
 
 type FflPath = {
   pathId: string;
@@ -39,10 +40,11 @@ type GateState = {
   };
   blockingQuestions: Array<{ code: string; field?: string; question?: string; message?: string }>;
   facts: {
-    inventors?: Array<{ inventorId?: string; name?: string; residenceCountry?: string; domicileCountry?: string }>;
-    conceptionLoci?: Array<{ country?: string; city?: string }>;
-    rtpLoci?: Array<{ country?: string; city?: string }>;
-    applicants?: Array<{ applicantId?: string; name?: string; jurisdiction?: string; isNaturalPerson?: boolean }>;
+    inventors?: InventorDeclaration[];
+    conceptionLoci?: LocusDeclaration[];
+    rtpLoci?: LocusDeclaration[];
+    applicants?: ApplicantDeclaration[];
+    disclosures?: DisclosureDeclaration[];
     hasPublicDisclosure?: boolean;
     hasOfferForSale?: boolean;
     hasPublicUse?: boolean;
@@ -70,30 +72,34 @@ function defaultTargetDate(): string {
   return d.toISOString().slice(0, 10);
 }
 
-export function ComplianceStage({ matterId }: { matterId: string }) {
+function updateEntry<T>(entries: T[], index: number, patch: Partial<T>) {
+  return entries.map((entry, i) => i === index ? { ...entry, ...patch } : entry);
+}
+
+const newInventor = (): InventorDeclaration => ({ inventorId: crypto.randomUUID(), name: "", residenceCountry: "", domicileCountry: "" });
+const newLocus = (): LocusDeclaration => ({ country: "", city: "" });
+const newApplicant = (): ApplicantDeclaration => ({ applicantId: crypto.randomUUID(), name: "", jurisdiction: "" });
+
+export function ComplianceStage({ matterId, isSample }: { matterId: string; isSample: boolean }) {
   const [gate, setGate] = useState<GateState | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error" | "warn"; text: string } | null>(null);
 
-  // Form state
-  const [inventorName, setInventorName] = useState("Asha Rao");
-  const [inventorResidence, setInventorResidence] = useState("US");
-  const [inventorDomicile, setInventorDomicile] = useState("US");
-  const [conceptionCountry, setConceptionCountry] = useState("US");
-  const [conceptionCity, setConceptionCity] = useState("San Francisco");
-  const [rtpCountry, setRtpCountry] = useState("US");
-  const [rtpCity, setRtpCity] = useState("San Francisco");
-  const [applicantName, setApplicantName] = useState("Asha Rao");
-  const [applicantJurisdiction, setApplicantJurisdiction] = useState("US");
-  const [isNaturalPerson, setIsNaturalPerson] = useState(true);
-  const [hasPublicDisclosure, setHasPublicDisclosure] = useState(false);
-  const [hasOfferForSale, setHasOfferForSale] = useState(false);
-  const [hasPublicUse, setHasPublicUse] = useState(false);
-  const [intendedJurisdictions, setIntendedJurisdictions] = useState<string[]>(["US"]);
-  const [targetFilingDate, setTargetFilingDate] = useState(defaultTargetDate);
-  const [usEntityClaim, setUsEntityClaim] = useState("small");
-  const [inEntityClaim, setInEntityClaim] = useState("natural_person");
+  // A custom matter begins with empty factual declarations; only a marked sample is pre-filled.
+  const [inventors, setInventors] = useState<InventorDeclaration[]>(() => isSample ? [{ inventorId: "inv-1", name: "Asha Rao", residenceCountry: "US", domicileCountry: "US" }] : [{ inventorId: "inv-1", name: "", residenceCountry: "", domicileCountry: "" }]);
+  const [conceptionLoci, setConceptionLoci] = useState<LocusDeclaration[]>(() => [isSample ? { country: "US", city: "San Francisco" } : newLocus()]);
+  const [rtpLoci, setRtpLoci] = useState<LocusDeclaration[]>(() => [isSample ? { country: "US", city: "San Francisco" } : newLocus()]);
+  const [applicants, setApplicants] = useState<ApplicantDeclaration[]>(() => isSample ? [{ applicantId: "app-1", name: "Asha Rao", jurisdiction: "US", isNaturalPerson: true, entityType: "natural_person" }] : [{ applicantId: "app-1", name: "", jurisdiction: "" }]);
+  const [hasPublicDisclosure, setHasPublicDisclosure] = useState<boolean | undefined>(isSample ? false : undefined);
+  const [hasOfferForSale, setHasOfferForSale] = useState<boolean | undefined>(isSample ? false : undefined);
+  const [hasPublicUse, setHasPublicUse] = useState<boolean | undefined>(isSample ? false : undefined);
+  const [disclosures, setDisclosures] = useState<DisclosureDeclaration[]>([]);
+  const [intendedJurisdictions, setIntendedJurisdictions] = useState<string[]>(isSample ? ["US"] : []);
+  const [targetDates, setTargetDates] = useState<Record<string, string>>(() => isSample ? { US: defaultTargetDate() } : {} as Record<string, string>);
+  const [targetForeignDate, setTargetForeignDate] = useState<string | null>(null);
+  const [usEntityClaim, setUsEntityClaim] = useState(isSample ? "small" : "large");
+  const [inEntityClaim, setInEntityClaim] = useState(isSample ? "natural_person" : "other");
 
   // Evidence forms
   const [fflGateKey, setFflGateKey] = useState("");
@@ -106,32 +112,19 @@ export function ComplianceStage({ matterId }: { matterId: string }) {
   const syncFromGate = useCallback((data: GateState) => {
     setGate(data);
     const f = data.facts;
-    if (f?.inventors?.[0]) {
-      if (f.inventors[0].name) setInventorName(f.inventors[0].name);
-      if (f.inventors[0].residenceCountry) setInventorResidence(f.inventors[0].residenceCountry);
-      if (f.inventors[0].domicileCountry) setInventorDomicile(f.inventors[0].domicileCountry);
-    }
-    if (f?.conceptionLoci?.[0]) {
-      if (f.conceptionLoci[0].country) setConceptionCountry(f.conceptionLoci[0].country);
-      if (f.conceptionLoci[0].city) setConceptionCity(f.conceptionLoci[0].city);
-    }
-    if (f?.rtpLoci?.[0]) {
-      if (f.rtpLoci[0].country) setRtpCountry(f.rtpLoci[0].country);
-      if (f.rtpLoci[0].city) setRtpCity(f.rtpLoci[0].city);
-    }
-    if (f?.applicants?.[0]) {
-      if (f.applicants[0].name) setApplicantName(f.applicants[0].name);
-      if (f.applicants[0].jurisdiction) setApplicantJurisdiction(f.applicants[0].jurisdiction);
-      if (typeof f.applicants[0].isNaturalPerson === "boolean") setIsNaturalPerson(f.applicants[0].isNaturalPerson);
-    }
+    if (f?.inventors?.length) setInventors(f.inventors);
+    if (f?.conceptionLoci?.length) setConceptionLoci(f.conceptionLoci);
+    if (f?.rtpLoci?.length) setRtpLoci(f.rtpLoci);
+    if (f?.applicants?.length) setApplicants(f.applicants);
     if (typeof f?.hasPublicDisclosure === "boolean") setHasPublicDisclosure(f.hasPublicDisclosure);
     if (typeof f?.hasOfferForSale === "boolean") setHasOfferForSale(f.hasOfferForSale);
     if (typeof f?.hasPublicUse === "boolean") setHasPublicUse(f.hasPublicUse);
-    if (Array.isArray(f?.intendedJurisdictions) && f.intendedJurisdictions.length > 0) {
-      setIntendedJurisdictions(f.intendedJurisdictions);
-    }
-    const savedDate = f?.targetFilingDates ? Object.values(f.targetFilingDates)[0] : f?.targetForeignFilingDate;
-    if (savedDate) setTargetFilingDate(String(savedDate).slice(0, 10));
+    if (Array.isArray(f?.disclosures)) setDisclosures(f.disclosures);
+    if (Array.isArray(f?.intendedJurisdictions)) setIntendedJurisdictions(f.intendedJurisdictions);
+    if (f?.targetFilingDates) setTargetDates(f.targetFilingDates);
+    if (f?.targetForeignFilingDate) setTargetForeignDate(f.targetForeignFilingDate);
+    if (f?.entityClaims?.us) setUsEntityClaim(f.entityClaims.us);
+    if (f?.entityClaims?.india) setInEntityClaim(f.entityClaims.india);
     const firstGate = data.evaluation?.fflGates?.[0]?.gateKey;
     if (firstGate) setFflGateKey((prev) => prev || firstGate);
   }, []);
@@ -140,10 +133,10 @@ export function ComplianceStage({ matterId }: { matterId: string }) {
     setLoading(true);
     try {
       const res = await fetch(`/api/tenancy/matters/${matterId}/compliance`);
-      if (res.ok) {
-        const data = (await res.json()) as GateState;
-        syncFromGate(data);
-      }
+      if (!res.ok) throw new Error("Could not load the saved declarations.");
+      syncFromGate((await res.json()) as GateState);
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Could not load the compliance gate." });
     } finally {
       setLoading(false);
     }
@@ -154,38 +147,14 @@ export function ComplianceStage({ matterId }: { matterId: string }) {
   }, [loadGate]);
 
   function toggleJurisdiction(code: string) {
-    setIntendedJurisdictions((prev) =>
-      prev.includes(code)
-        ? prev.length > 1
-          ? prev.filter((x) => x !== code)
-          : prev
-        : [...prev, code],
-    );
-  }
-
-  function applyPreset(preset: "US" | "IN") {
-    if (preset === "US") {
-      setInventorResidence("US");
-      setInventorDomicile("US");
-      setConceptionCountry("US");
-      setConceptionCity("San Francisco");
-      setRtpCountry("US");
-      setRtpCity("San Francisco");
-      setApplicantJurisdiction("US");
-      setIntendedJurisdictions(["US"]);
-    } else {
-      setInventorResidence("IN");
-      setInventorDomicile("IN");
-      setConceptionCountry("IN");
-      setConceptionCity("Bengaluru");
-      setRtpCountry("IN");
-      setRtpCity("Bengaluru");
-      setApplicantJurisdiction("IN");
-      setIntendedJurisdictions(["IN", "US"]);
-    }
+    setIntendedJurisdictions((prev) => prev.includes(code) ? prev.filter((x) => x !== code) : [...prev, code]);
   }
 
   async function submitDeclarations() {
+    if (inventors.some((i) => !i.name?.trim()) || applicants.some((a) => a.isNaturalPerson === undefined)) {
+      setNotice({ tone: "error", text: "Enter every inventor's name and choose the type of each legal applicant before saving." });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -195,36 +164,20 @@ export function ComplianceStage({ matterId }: { matterId: string }) {
         body: JSON.stringify({
           action: "declarations",
           facts: {
-            inventors: [
-              {
-                inventorId: "inv-1",
-                name: inventorName.trim() || "Inventor 1",
-                residenceCountry: inventorResidence.trim().toUpperCase(),
-                domicileCountry: inventorDomicile.trim().toUpperCase(),
-              },
-            ],
-            conceptionLoci: [{ country: conceptionCountry.trim().toUpperCase(), city: conceptionCity.trim() }],
-            rtpLoci: [{ country: rtpCountry.trim().toUpperCase(), city: rtpCity.trim() }],
-            applicants: [
-              {
-                applicantId: "app-1",
-                name: applicantName.trim() || "Applicant 1",
-                jurisdiction: applicantJurisdiction.trim().toUpperCase(),
-                isNaturalPerson,
-                entityType: isNaturalPerson ? "natural_person" : "company",
-              },
-            ],
+            inventors,
+            conceptionLoci,
+            rtpLoci,
+            applicants: applicants.map((applicant) => ({ ...applicant, entityType: applicant.isNaturalPerson ? "natural_person" : "company" })),
             hasPublicDisclosure,
             hasOfferForSale,
             hasPublicUse,
-            disclosures: [],
+            disclosures: disclosures.filter((d) =>
+              (d.kind === "public_disclosure" && hasPublicDisclosure) ||
+              (d.kind === "offer_for_sale" && hasOfferForSale) ||
+              (d.kind === "public_use" && hasPublicUse)),
             intendedJurisdictions,
-            targetFilingDates: Object.fromEntries(
-              intendedJurisdictions.map((j) => [j, targetFilingDate || defaultTargetDate()]),
-            ),
-            ...(intendedJurisdictions.length > 1 && targetFilingDate
-              ? { targetForeignFilingDate: targetFilingDate }
-              : {}),
+            targetFilingDates: Object.fromEntries(intendedJurisdictions.map((j) => [j, targetDates[j] ?? ""])),
+            ...(targetForeignDate ? { targetForeignFilingDate: targetForeignDate } : {}),
             entityClaims: { us: usEntityClaim, india: inEntityClaim },
           },
         }),
@@ -353,11 +306,12 @@ export function ComplianceStage({ matterId }: { matterId: string }) {
         lead="Declare where the invention was conceived, reduced to practice, and where inventors reside. Patent Studio evaluates India §39 and US 35 U.S.C. §184 requirements before unlocking drafting or export."
         actions={
           <Link href={`/matters/${matterId}/disclosure`} className="ps-btn ps-btn-primary">
-            Continue to Stage 2: Disclosure & KG →
+            {gate?.blocked === false ? "Continue to Stage 2: Disclosure & KG →" : "View Stage 2: Disclosure & KG →"}
           </Link>
         }
       />
 
+      {loading && <p className="ps-muted" role="status">Loading saved declarations…</p>}
       {notice && (
         <Callout tone={notice.tone} role={notice.tone === "error" ? "alert" : "status"}>
           {notice.text}
@@ -410,123 +364,87 @@ export function ComplianceStage({ matterId }: { matterId: string }) {
       )}
 
       <Card
-        title="1. Inventor, Locus & Public Disclosure Declarations"
-        subtitle="Use a quick preset or enter your exact inventor and filing facts."
-        action={
-          <div className="ps-row">
-            <button type="button" className="ps-btn ps-btn-sm" onClick={() => applyPreset("US")}>
-              Preset: US Solo Inventor
-            </button>
-            <button type="button" className="ps-btn ps-btn-sm" onClick={() => applyPreset("IN")}>
-              Preset: India Resident (IN + US)
-            </button>
-          </div>
-        }
+        title="1. Inventors, locations & prior disclosures"
+        subtitle={isSample ? "Fictional sample facts are pre-filled for practice. Review and save them to test the gate." : "Enter your actual facts, including every inventor and country where the work took place."}
       >
-        <div className="ps-grid-3">
-          <label className="ps-field">
-            <span className="ps-label">Inventor Name</span>
-            <input className="ps-input" value={inventorName} onChange={(e) => setInventorName(e.target.value)} />
-          </label>
-          <label className="ps-field">
-            <span className="ps-label">Inventor Residence Country</span>
-            <select className="ps-select" value={inventorResidence} onChange={(e) => setInventorResidence(e.target.value)}>
-              <option value="US">US — United States</option>
-              <option value="IN">IN — India</option>
-              <option value="DE">DE — Germany (Hard-Stop Test)</option>
-              <option value="CN">CN — China (Hard-Stop Test)</option>
-            </select>
-          </label>
-          <label className="ps-field">
-            <span className="ps-label">Inventor Domicile Country</span>
-            <select className="ps-select" value={inventorDomicile} onChange={(e) => setInventorDomicile(e.target.value)}>
-              <option value="US">US — United States</option>
-              <option value="IN">IN — India</option>
-              <option value="DE">DE — Germany</option>
-              <option value="CN">CN — China</option>
-            </select>
-          </label>
-
-          <label className="ps-field">
-            <span className="ps-label">Conception Country</span>
-            <select className="ps-select" value={conceptionCountry} onChange={(e) => setConceptionCountry(e.target.value)}>
-              <option value="US">US — United States</option>
-              <option value="IN">IN — India</option>
-              <option value="CN">CN — China (Hard-Stop)</option>
-            </select>
-          </label>
-          <label className="ps-field">
-            <span className="ps-label">Conception City</span>
-            <input className="ps-input" value={conceptionCity} onChange={(e) => setConceptionCity(e.target.value)} />
-          </label>
-          <label className="ps-field">
-            <span className="ps-label">Reduction-to-Practice (RTP) Country</span>
-            <select className="ps-select" value={rtpCountry} onChange={(e) => setRtpCountry(e.target.value)}>
-              <option value="US">US — United States</option>
-              <option value="IN">IN — India</option>
-              <option value="CN">CN — China (Hard-Stop)</option>
-            </select>
-          </label>
-
-          <label className="ps-field">
-            <span className="ps-label">Applicant Name</span>
-            <input className="ps-input" value={applicantName} onChange={(e) => setApplicantName(e.target.value)} />
-          </label>
-          <label className="ps-field">
-            <span className="ps-label">Applicant Jurisdiction</span>
-            <select className="ps-select" value={applicantJurisdiction} onChange={(e) => setApplicantJurisdiction(e.target.value)}>
-              <option value="US">US — United States</option>
-              <option value="IN">IN — India</option>
-            </select>
-          </label>
-          <label className="ps-field">
-            <span className="ps-label">Target Filing Date</span>
-            <input
-              type="date"
-              className="ps-input"
-              value={targetFilingDate}
-              onChange={(e) => setTargetFilingDate(e.target.value)}
-            />
-          </label>
-        </div>
-
-        <div className="ps-grid-2">
-          <div className="ps-stack-sm">
-            <span className="ps-label">Intended Filing Jurisdictions</span>
-            <div className="ps-row">
-              {["US", "IN", "PCT", "EP"].map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  className={intendedJurisdictions.includes(code) ? "ps-btn ps-btn-sm ps-btn-primary" : "ps-btn ps-btn-sm"}
-                  onClick={() => toggleJurisdiction(code)}
-                >
-                  {intendedJurisdictions.includes(code) ? `✓ ${code}` : code}
-                </button>
-              ))}
+        <datalist id="matter-countries"><option value="US"/><option value="IN"/><option value="DE"/><option value="CN"/><option value="GB"/><option value="JP"/><option value="KR"/></datalist>
+        <fieldset className="ps-fieldset ps-stack-sm">
+          <legend className="ps-label">Inventors</legend>
+          {inventors.map((inventor, i) => (
+            <div className="ps-card ps-card-tint ps-stack-sm" style={{ padding: "0.85rem" }} key={inventor.inventorId ?? i}>
+              <div className="ps-grid-3">
+                <label className="ps-field"><span className="ps-label">Inventor Name</span><input className="ps-input" value={inventor.name ?? ""} onChange={(e) => setInventors((prev) => updateEntry(prev, i, { name: e.target.value }))}/></label>
+                <label className="ps-field"><span className="ps-label">Inventor Residence Country</span><input className="ps-input" list="matter-countries" placeholder="e.g., IN" value={inventor.residenceCountry ?? ""} onChange={(e) => setInventors((prev) => updateEntry(prev, i, { residenceCountry: e.target.value }))}/></label>
+                <label className="ps-field"><span className="ps-label">Inventor Domicile Country</span><input className="ps-input" list="matter-countries" placeholder="e.g., IN" value={inventor.domicileCountry ?? ""} onChange={(e) => setInventors((prev) => updateEntry(prev, i, { domicileCountry: e.target.value }))}/></label>
+              </div>
+              {inventors.length > 1 && <button type="button" className="ps-btn ps-btn-sm" onClick={() => setInventors((prev) => prev.filter((_, index) => i !== index))}>Remove inventor {i + 1}</button>}
             </div>
+          ))}
+          <button type="button" className="ps-btn ps-btn-sm" onClick={() => setInventors((prev) => [...prev, newInventor()])}>+ Add another inventor</button>
+        </fieldset>
+        {([
+          { label: "Conception", locations: conceptionLoci, setLocations: setConceptionLoci },
+          { label: "Reduction to practice", locations: rtpLoci, setLocations: setRtpLoci },
+        ]).map(({ label, locations, setLocations }) => (
+          <fieldset className="ps-fieldset ps-stack-sm" key={label}>
+            <legend className="ps-label">{label} locations</legend>
+            {locations.map((locus, i) => (
+              <div className="ps-row" key={i}>
+                <label className="ps-field" style={{ flex: 1 }}><span className="ps-label">{label} country</span><input className="ps-input" list="matter-countries" placeholder="Country code or name" value={locus.country ?? ""} onChange={(e) => setLocations((prev) => updateEntry(prev, i, { country: e.target.value }))}/></label>
+                <label className="ps-field" style={{ flex: 1 }}><span className="ps-label">{label} city (optional)</span><input className="ps-input" value={locus.city ?? ""} onChange={(e) => setLocations((prev) => updateEntry(prev, i, { city: e.target.value }))}/></label>
+                {locations.length > 1 && <button type="button" className="ps-btn ps-btn-sm" onClick={() => setLocations((prev) => prev.filter((_, index) => i !== index))}>Remove location {i + 1}</button>}
+              </div>
+            ))}
+            <button type="button" className="ps-btn ps-btn-sm" onClick={() => setLocations((prev) => [...prev, newLocus()])}>+ Add {label.toLowerCase()} location</button>
+          </fieldset>
+        ))}
+        <fieldset className="ps-fieldset ps-stack-sm">
+          <legend className="ps-label">Legal applicants</legend>
+          {applicants.map((applicant, i) => (
+            <div className="ps-card ps-card-tint ps-stack-sm" style={{ padding: "0.85rem" }} key={applicant.applicantId ?? i}>
+              <div className="ps-grid-3">
+                <label className="ps-field"><span className="ps-label">Applicant Name</span><input className="ps-input" value={applicant.name ?? ""} onChange={(e) => setApplicants((prev) => updateEntry(prev, i, { name: e.target.value }))}/></label>
+                <label className="ps-field"><span className="ps-label">Applicant Jurisdiction</span><input className="ps-input" list="matter-countries" value={applicant.jurisdiction ?? ""} onChange={(e) => setApplicants((prev) => updateEntry(prev, i, { jurisdiction: e.target.value }))}/></label>
+                <label className="ps-field"><span className="ps-label">Applicant type</span><select className="ps-select" value={applicant.isNaturalPerson === undefined ? "" : applicant.isNaturalPerson ? "person" : "organization"} onChange={(e) => setApplicants((prev) => updateEntry(prev, i, { isNaturalPerson: e.target.value ? e.target.value === "person" : undefined }))}><option value="">Choose applicant type</option><option value="person">Individual person</option><option value="organization">Organization or other legal entity</option></select></label>
+              </div>
+              {applicants.length > 1 && <button type="button" className="ps-btn ps-btn-sm" onClick={() => setApplicants((prev) => prev.filter((_, index) => i !== index))}>Remove applicant {i + 1}</button>}
+            </div>
+          ))}
+          <button type="button" className="ps-btn ps-btn-sm" onClick={() => setApplicants((prev) => [...prev, newApplicant()])}>+ Add another applicant</button>
+        </fieldset>
+        <fieldset className="ps-fieldset ps-stack-sm">
+          <legend className="ps-label">Intended filing jurisdictions and dates</legend>
+          <div className="ps-row">
+            {Array.from(new Set(["US", "IN", "PCT", "EP", "CN", "JP", "KR", ...intendedJurisdictions])).map((code) => (
+              <button key={code} type="button" aria-pressed={intendedJurisdictions.includes(code)} className={intendedJurisdictions.includes(code) ? "ps-btn ps-btn-sm ps-btn-primary" : "ps-btn ps-btn-sm"} onClick={() => toggleJurisdiction(code)}>{code}</button>
+            ))}
           </div>
-
-          <div className="ps-stack-sm">
-            <span className="ps-label">Grace-Period & Prior Disclosure Declarations</span>
-            <label className="ps-check">
-              <input type="checkbox" checked={isNaturalPerson} onChange={(e) => setIsNaturalPerson(e.target.checked)} />
-              <span>Applicant is a natural person (individual inventor)</span>
-            </label>
-            <label className="ps-check">
-              <input type="checkbox" checked={hasPublicDisclosure} onChange={(e) => setHasPublicDisclosure(e.target.checked)} />
-              <span>Public disclosure has already occurred</span>
-            </label>
-            <label className="ps-check">
-              <input type="checkbox" checked={hasOfferForSale} onChange={(e) => setHasOfferForSale(e.target.checked)} />
-              <span>Commercial offer for sale has occurred</span>
-            </label>
-            <label className="ps-check">
-              <input type="checkbox" checked={hasPublicUse} onChange={(e) => setHasPublicUse(e.target.checked)} />
-              <span>Public use has occurred</span>
-            </label>
+          <div className="ps-grid-3">
+            {intendedJurisdictions.map((code) => <label className="ps-field" key={code}><span className="ps-label">Target filing date · {code}</span><input type="date" className="ps-input" value={(targetDates[code] ?? "").slice(0, 10)} onChange={(e) => setTargetDates((prev) => ({ ...prev, [code]: e.target.value }))}/></label>)}
           </div>
-        </div>
+          {intendedJurisdictions.length > 1 && <label className="ps-field"><span className="ps-label">Target foreign filing date (if different)</span><input type="date" className="ps-input" value={(targetForeignDate ?? "").slice(0,10)} onChange={(e) => setTargetForeignDate(e.target.value || null)}/></label>}
+        </fieldset>
+        <fieldset className="ps-fieldset ps-stack-sm">
+          <legend className="ps-label">Prior disclosure declarations</legend>
+          {([
+            { kind: "public_disclosure", label: "Has the invention been publicly disclosed?", value: hasPublicDisclosure, setter: setHasPublicDisclosure },
+            { kind: "offer_for_sale", label: "Has there been a commercial offer for sale?", value: hasOfferForSale, setter: setHasOfferForSale },
+            { kind: "public_use", label: "Has there been public use?", value: hasPublicUse, setter: setHasPublicUse },
+          ]).map(({ kind, label, value, setter }) => (
+            <div className="ps-stack-sm" key={kind}>
+              <label className="ps-field"><span className="ps-label">{label}</span><select className="ps-select" value={value === undefined ? "" : value ? "yes" : "no"} onChange={(e) => setter(e.target.value === "" ? undefined : e.target.value === "yes")}><option value="">Select an answer</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+              {value === true && <>
+                {disclosures.map((item, i) => item.kind === kind && <div className="ps-grid-3" key={i}>
+                  <label className="ps-field"><span className="ps-label">Disclosure date</span><input type="date" className="ps-input" value={item.date ?? ""} onChange={(e) => setDisclosures((prev) => updateEntry(prev, i, { date: e.target.value }))}/></label>
+                  <label className="ps-field"><span className="ps-label">Jurisdiction</span><input className="ps-input" value={item.jurisdiction ?? ""} onChange={(e) => setDisclosures((prev) => updateEntry(prev, i, { jurisdiction: e.target.value }))}/></label>
+                  <label className="ps-field"><span className="ps-label">What was disclosed?</span><input className="ps-input" value={item.description ?? ""} onChange={(e) => setDisclosures((prev) => updateEntry(prev, i, { description: e.target.value }))}/></label>
+                  <button type="button" className="ps-btn ps-btn-sm" onClick={() => setDisclosures((prev) => prev.filter((_, index) => i !== index))}>Remove event</button>
+                </div>)}
+                <button type="button" className="ps-btn ps-btn-sm" onClick={() => setDisclosures((prev) => [...prev, { kind, date: "", jurisdiction: "", description: "" }])}>+ Record event details</button>
+              </>}
+            </div>
+          ))}
+        </fieldset>
 
         <div className="ps-grid-2">
           <label className="ps-field">
@@ -548,7 +466,7 @@ export function ComplianceStage({ matterId }: { matterId: string }) {
 
         <div className="ps-row-between">
           <span className="ps-muted ps-small">Evaluating declarations runs the deterministic India §39 + US §184 engine in Postgres.</span>
-          <button type="button" className="ps-btn ps-btn-primary" disabled={busy} onClick={submitDeclarations}>
+          <button type="button" className="ps-btn ps-btn-primary" disabled={busy || loading || !gate} onClick={submitDeclarations}>
             {busy ? "Evaluating…" : "Save Declarations & Evaluate Gate"}
           </button>
         </div>

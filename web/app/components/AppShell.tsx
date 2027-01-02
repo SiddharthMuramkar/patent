@@ -67,13 +67,12 @@ export function AppShell({
     };
   }, [initialRuntime]);
 
-  const isSynthetic = runtime ? runtime.syntheticDemo : false;
-  const providerLabel =
-    runtime?.engineMode === "vercel_gateway_zdr"
-      ? "US Audited ZDR · Vercel AI Gateway"
-      : runtime?.engineMode === "openrouter_zdr"
-        ? "US Audited ZDR · OpenRouter"
-        : "Synthetic Demo Mode";
+  const isSynthetic = runtime?.syntheticDemo === true;
+  const unavailable = runtime?.engineMode === "unavailable";
+  const providerLabel = unavailable
+    ? "Drafting engine unavailable"
+    : isSynthetic ? "Synthetic Demo Mode"
+      : runtime?.engineMode === "vercel_gateway_zdr" ? "Vercel AI Gateway configured" : "OpenRouter configured";
 
   return (
     <div className="ps-shell">
@@ -84,19 +83,21 @@ export function AppShell({
       {runtime && (
         <div
           className="ps-runtime-bar"
-          data-mode={isSynthetic ? "synthetic" : "zdr"}
+          data-mode={isSynthetic || unavailable ? "synthetic" : "zdr"}
           role="region"
           aria-label="Drafting engine status"
         >
           <div className="ps-runtime-inner">
             <div className="ps-runtime-lead">
-              <span className={isSynthetic ? "ps-badge ps-badge-demo" : "ps-badge ps-badge-zdr"}>
+              <span className={isSynthetic || unavailable ? "ps-badge ps-badge-demo" : "ps-badge ps-badge-info"}>
                 {providerLabel}
               </span>
               <span>
-                {isSynthetic
-                  ? "Deterministic local demo engine active — outputs are synthetic for workflow review, never for filing."
-                  : "US-only Audited Zero Data Retention active — all drafts require human practitioner review before filing."}
+                {unavailable
+                  ? "The drafting provider requires configuration. You can still review saved matters."
+                  : isSynthetic
+                    ? "Practice with fictional invention data. Generated documents are for workflow review only."
+                    : "Confidential inference requires verified US-only retention terms and explicit release approval. All drafts require human review."}
               </span>
             </div>
             <Link href="/legal/security" style={{ color: "inherit", fontWeight: 600 }}>

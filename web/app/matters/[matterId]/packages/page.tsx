@@ -28,7 +28,7 @@ export default async function MatterPackagesPage({
   return (
     <MatterShell
       matterId={matter.matterId}
-      matterTitle={matter.title}
+      matterTitle={matter.title} isSample={matter.isSample}
       active="packages"
       user={session.user}
       runtime={getRuntimeStatus()}

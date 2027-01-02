@@ -27,6 +27,7 @@ from patent_worker.gateway import (
     CircuitBreaker,
     CircuitOpenError,
     GATEWAY_URL,
+    GOOGLE_PROVIDERS,
     GatewayAuthError,
     GatewayCapError,
     GatewayClient,
@@ -200,12 +201,12 @@ class GatewayTests(unittest.TestCase):
             ("lean", "interview_draft"): ("anthropic/claude-sonnet-4.5", "high", 16000, 0.0, 200_000, ANTHROPIC_PROVIDERS),
             ("lean", "trajectory_guard"): ("anthropic/claude-haiku-4.5", "low", 4000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
             ("lean", "structured_verify"): ("openai/gpt-4.1-mini", "medium", 6000, 0.0, 250_000, OPENAI_PROVIDERS),
-            ("lean", "reasoned_verify"): ("openai/gpt-4.1-mini", "high", 12000, 0.0, 250_000, OPENAI_PROVIDERS),
+            ("lean", "reasoned_verify"): ("google/gemini-2.5-pro", "high", 12000, 0.0, 250_000, GOOGLE_PROVIDERS),
             ("heavy", "extract"): ("anthropic/claude-sonnet-4.5", "low", 8000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
             ("heavy", "interview_draft"): ("anthropic/claude-opus-4.5", "high", 16000, 0.0, 200_000, ANTHROPIC_PROVIDERS),
             ("heavy", "trajectory_guard"): ("openai/gpt-4.1-mini", "medium", 4000, 0.0, 90_000, OPENAI_PROVIDERS),
             ("heavy", "structured_verify"): ("openai/gpt-4.1", "medium", 6000, 0.0, 250_000, OPENAI_PROVIDERS),
-            ("heavy", "reasoned_verify"): ("openai/gpt-4.1", "high", 12000, 0.0, 250_000, OPENAI_PROVIDERS),
+            ("heavy", "reasoned_verify"): ("google/gemini-2.5-pro", "high", 12000, 0.0, 250_000, GOOGLE_PROVIDERS),
         }
         for (tier, stage), values in expected.items():
             config = stage_config(stage, tier)
@@ -368,7 +369,7 @@ class GatewayTests(unittest.TestCase):
         now = datetime(2026, 3, 1, 12, 0, 0, tzinfo=timezone.utc)
         ledger_loader = GatewayLedger(self.worker)
         version, config = ledger_loader.load_pricing()
-        self.assertEqual(version, "gateway-us-zdr-v2")
+        self.assertEqual(version, "gateway-us-zdr-v3")
         self.assertEqual(config["caps"]["lean"]["costUsd"], 1.50)
         self.assertEqual(config["caps"]["heavy"]["costUsd"], 7.50)
 
@@ -385,7 +386,7 @@ class GatewayTests(unittest.TestCase):
         # 10k * $1.00/M + 8k * $5.00/M + 5% hosting + $0.0002 ZDR/region fees.
         self.assertAlmostEqual(reserved["reservedCostUsd"], 0.052700, places=6)
         self.assertEqual(reserved["reservedTokens"], 18_000)
-        self.assertEqual(reserved["pricingVersion"], "gateway-us-zdr-v2")
+        self.assertEqual(reserved["pricingVersion"], "gateway-us-zdr-v3")
         duplicate = ledger.reserve(
             tenant_id=tenant_id, matter_id=matter_id, stage="extract", tier="lean",
             input_tokens=10_000, revision_id=revision_id, phase="extract",
@@ -568,6 +569,7 @@ class GatewayTests(unittest.TestCase):
             return success_response(content="synthetic response canary", provider="openai")
 
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger, transport=httpx.MockTransport(handler),
             api_key="gateway-synthetic-key", clock=clock, sleep=SleepRecorder(), telemetry=telemetry,
             jitter=lambda: 0.0,
@@ -634,6 +636,7 @@ class GatewayTests(unittest.TestCase):
                 calls.append(request)
                 return response
             failing_client = GatewayClient(
+                authorization_check=lambda stage: None,
                 policy=policy, ledger=ledger, transport=httpx.MockTransport(fail_handler),
                 api_key="gateway-synthetic-key", clock=clock, sleep=SleepRecorder(), telemetry=telemetry,
                 jitter=lambda: 0.0,
@@ -655,8 +658,9 @@ class GatewayTests(unittest.TestCase):
         ledger = GatewayLedger(self.worker)
         calls: list[httpx.Request] = []
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
-            transport=httpx.MockTransport(lambda request: calls.append(request) or success_response(provider="openai")),
+            transport=httpx.MockTransport(lambda request: calls.append(request) or success_response(provider="vertex")),
             api_key="gateway-synthetic-key", clock=FakeClock(now), sleep=SleepRecorder(),
             telemetry=ContentFreeTelemetry("gateway"),
         )
@@ -669,7 +673,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         before = ledger.summary(tenant_id=tenant_id, matter_id=matter_id, now=now)
         # Revoke ZDR eligibility in the live catalog; both normal and HITL resume calls must fail before HTTP/reserve.
-        catalog["models"]["openai/gpt-4.1-mini"]["providers"]["openai"]["has_zdr"] = False
+        catalog["models"]["google/gemini-2.5-pro"]["providers"]["vertex"]["has_zdr"] = False
         with self.assertRaises(GatewayPolicyError):
             asyncio.run(client.call(
                 tenant_id=tenant_id, matter_id=matter_id, stage="reasoned_verify", tier="lean",
@@ -709,6 +713,7 @@ class GatewayTests(unittest.TestCase):
             calls.append(request)
             return responses.pop(0) if responses else httpx.Response(503)
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger, transport=httpx.MockTransport(transient_handler),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleeps,
             telemetry=ContentFreeTelemetry("gateway"), jitter=lambda: 0.0,
@@ -731,6 +736,7 @@ class GatewayTests(unittest.TestCase):
             success_response(provider="openai"),
         ]
         client2 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: responses2.pop(0)),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleep2,
@@ -748,6 +754,7 @@ class GatewayTests(unittest.TestCase):
         sleep3 = SleepRecorder()
         delayed: list[tuple[datetime, float]] = []
         client3 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: httpx.Response(429, headers={"retry-after": "600"})),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleep3,
@@ -776,6 +783,7 @@ class GatewayTests(unittest.TestCase):
                 raise httpx.ReadTimeout("synthetic timeout")
             return success_response(provider="openai")
         client4 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger, transport=httpx.MockTransport(timeout_handler),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleep4,
             telemetry=ContentFreeTelemetry("gateway"), jitter=lambda: 0.0,
@@ -793,6 +801,7 @@ class GatewayTests(unittest.TestCase):
         clock5 = FakeClock(now)
         calls5: list[httpx.Request] = []
         client5 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: calls5.append(request) or httpx.Response(503)),
             api_key="gateway-synthetic-key", clock=clock5, sleep=SleepRecorder(),
@@ -915,6 +924,7 @@ class GatewayTests(unittest.TestCase):
         for _ in range(10):
             blocked_breaker.record_failure(model, status_code=503)
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: calls.append(request) or success_response()),
             api_key="gateway-synthetic-key", clock=FakeClock(now), sleep=SleepRecorder(),
@@ -935,6 +945,7 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(hasattr(limits, "input_tokens_limit") or isinstance(limits, dict))
         fuse_calls: list[httpx.Request] = []
         fuse_client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: fuse_calls.append(request) or success_response(
                 input_tokens=100_000, output_tokens=10, provider="anthropic",

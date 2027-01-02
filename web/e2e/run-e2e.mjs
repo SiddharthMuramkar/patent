@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { Client } from "pg";
 
@@ -43,6 +45,9 @@ async function waitForOk(url, timeoutMs = 45_000) {
 
 const dbName = `e2e_suite_${randomBytes(4).toString("hex")}`;
 const parsedAdmin = new URL(adminUrl);
+if (!["127.0.0.1", "localhost", "[::1]"].includes(parsedAdmin.hostname)) {
+  throw new Error("E2E requires a disposable local PostgreSQL cluster.");
+}
 const dbUrlFor = (user, pass) => {
   const u = new URL(adminUrl);
   u.pathname = `/${dbName}`;
@@ -58,6 +63,8 @@ await admin.end();
 
 let workerProc = null;
 let nextProc = null;
+const custodyDir = fs.mkdtempSync(path.join(os.tmpdir(), "patent-e2e-custody-"));
+const kmsMasterHex = randomBytes(32).toString("hex");
 let exitCode = 1;
 
 try {
@@ -88,10 +95,14 @@ try {
         ...process.env,
         PATENT_ALLOW_LOCAL_DB: "1",
         PATENT_LLM_PROVIDER: "synthetic",
+        PATENT_LOCAL_KEY_CUSTODY_DIR: custodyDir,
+        PATENT_LOCAL_KMS_MASTER_KEY_HEX: kmsMasterHex,
         PATENT_WORKER_DATABASE_URL: dbUrlFor("patent_worker", "patent_worker_local"),
         PATENT_WORKER_RPC_SECRET: rpcSecret,
+        PATENT_SEARCH_DATABASE_URL: dbUrlFor("search_worker", "search_worker_local"),
       },
-      stdio: "ignore",
+      detached: true,
+      stdio: ["ignore", "inherit", "inherit"],
     },
   );
 
@@ -106,6 +117,8 @@ try {
         PATENT_ALLOW_LOCAL_DB: "1",
         PATENT_ACCESS_MODE: "open",
         PATENT_LLM_PROVIDER: "synthetic",
+        PATENT_LOCAL_KEY_CUSTODY_DIR: custodyDir,
+        PATENT_LOCAL_KMS_MASTER_KEY_HEX: kmsMasterHex,
         PATENT_E2E_TEST_AUTH_SECRET: e2eSecret,
         PATENT_WEB_DATABASE_URL: dbUrlFor("patent_web", "patent_web_local"),
         PATENT_DATABASE_URL: dbUrlFor("patent_web", "patent_web_local"),
@@ -118,7 +131,8 @@ try {
         WORKOS_API_KEY: "sk_e2e_pw",
         WORKOS_COOKIE_PASSWORD: "playwright_cookie_password_at_least_32_chars",
       },
-      stdio: "ignore",
+      detached: true,
+      stdio: ["ignore", "inherit", "inherit"],
     },
   );
 
@@ -129,7 +143,7 @@ try {
 
   execFileSync(
     path.join(webDir, "node_modules/.bin/playwright"),
-    ["test", "--config", path.join(webDir, "playwright.config.ts")],
+    ["test", "--config", path.join(webDir, "playwright.config.ts"), ...process.argv.slice(2)],
     {
       cwd: webDir,
       env: {
@@ -143,12 +157,16 @@ try {
   exitCode = 0;
 } finally {
   for (const proc of [nextProc, workerProc]) {
-    if (proc && !proc.killed) {
-      proc.kill("SIGTERM");
-      await new Promise((r) => setTimeout(r, 400));
-      if (!proc.killed) proc.kill("SIGKILL");
+    if (!proc?.pid) continue;
+    try { process.kill(-proc.pid, "SIGTERM"); } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+    try { process.kill(-proc.pid, "SIGKILL"); } catch (error) {
+      if (error.code !== "ESRCH") throw error;
     }
   }
+  fs.rmSync(custodyDir, { recursive: true, force: true });
   const dropClient = new Client({ connectionString: adminUrl });
   await dropClient.connect();
   await dropClient.query(

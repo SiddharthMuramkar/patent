@@ -17,7 +17,7 @@ export function SearchSandboxClient() {
   const [cpcText, setCpcText] = useState("B07C5/342");
   const [ipcText, setIpcText] = useState("B07C5/34");
   const [queries, setQueries] = useState<ScrubbedQuery[]>([]);
-  const [inpassInfo, setInpassInfo] = useState<{ url?: string; notice?: string } | null>(null);
+  const [inpassInfo, setInpassInfo] = useState<{ url?: string; notice?: string; instructions?: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error" | "warn" | "info"; text: string } | null>(null);
 
@@ -94,10 +94,12 @@ export function SearchSandboxClient() {
         "x-search-session": sessionToken,
       },
       body: JSON.stringify({
-        adapter: "epo_ops",
+        provider: "epo_ops",
         endpoint: "https://ops.epo.org/3.2/rest-services/published-data/search",
-        residencyConfirmed: true,
-        payloadReviewed: true,
+        residency: "EU",
+        approvePayload: true,
+        approveEndpoint: true,
+        approveResidency: true,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -112,12 +114,24 @@ export function SearchSandboxClient() {
 
   async function loadInpassLink() {
     if (!sessionToken) return;
+    setBusy(true);
+    setNotice(null);
     const res = await fetch("/api/search/inpass", {
-      headers: { "x-search-session": sessionToken },
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-search-session": sessionToken,
+      },
+      body: JSON.stringify({ query: keywordsText.slice(0, 120) }),
     });
-    if (res.ok) {
-      setInpassInfo(await res.json());
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setNotice({ tone: "error", text: data.error || "Could not fetch manual INPASS handoff link." });
+      return;
     }
+    setInpassInfo(data);
+    setNotice({ tone: "ok", text: "Official manual IP India INPASS portal link ready." });
   }
 
   return (
@@ -213,11 +227,20 @@ export function SearchSandboxClient() {
           </div>
           {inpassInfo && (
             <Callout tone="info" title="Official Manual INPASS Handoff">
-              <p className="ps-small">{inpassInfo.notice ?? "Open INPASS manually in your browser:"}</p>
+              <p className="ps-small">
+                {inpassInfo.notice ?? inpassInfo.instructions?.[0] ?? "Open INPASS manually in your browser:"}
+              </p>
               {inpassInfo.url && (
                 <a href={inpassInfo.url} target="_blank" rel="noreferrer" className="ps-mono ps-small">
                   {inpassInfo.url} ↗
                 </a>
+              )}
+              {Array.isArray(inpassInfo.instructions) && inpassInfo.instructions.length > 1 && (
+                <ul className="ps-small" style={{ margin: "0.4rem 0 0", paddingLeft: "1.1rem" }}>
+                  {inpassInfo.instructions.slice(1).map((step, i) => (
+                    <li key={i}>{step}</li>
+                  ))}
+                </ul>
               )}
             </Callout>
           )}

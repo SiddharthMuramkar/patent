@@ -28,12 +28,12 @@ export default async function MatterDisclosurePage({
   return (
     <MatterShell
       matterId={matter.matterId}
-      matterTitle={matter.title}
+      matterTitle={matter.title} isSample={matter.isSample}
       active="disclosure"
       user={session.user}
       runtime={getRuntimeStatus()}
     >
-      <DisclosureStage matterId={matter.matterId} />
+      <DisclosureStage isSample={matter.isSample} matterId={matter.matterId} />
     </MatterShell>
   );
 }

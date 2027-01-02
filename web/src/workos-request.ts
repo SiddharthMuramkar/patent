@@ -37,7 +37,8 @@ const requestIdentityCache = new WeakMap<Request, CacheEntry>();
 
 function isWordAddinPath(request: NextRequest): boolean {
   const pathname = request.nextUrl?.pathname ?? new URL(request.url).pathname;
-  return !pathname.includes("..") && (pathname === "/api/word-addin" || pathname.startsWith("/api/word-addin/"));
+  if (pathname.includes("..") || pathname === "/api/word-addin/token") return false;
+  return pathname === "/api/word-addin" || pathname.startsWith("/api/word-addin/");
 }
 
 function readCookieValue(request: NextRequest, name: string): string | undefined {
@@ -119,7 +120,7 @@ export async function withWorkosRequest(
   run: (identity: ReadIdentity) => Promise<Response>,
   options?: WorkosRequestOptions,
 ): Promise<Response> {
-  const allowBearer = options?.allowWordAddinBearer === true || isWordAddinPath(request);
+  const allowBearer = options?.allowWordAddinBearer ?? isWordAddinPath(request);
   const hasBearer = allowBearer && /^bearer\s+\S+$/i.test((request.headers.get("authorization") ?? "").trim());
   const method = request.method.toUpperCase();
   if (!options?.skipCsrf && !hasBearer && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {

@@ -5,8 +5,8 @@ import { getWorkosConfig } from "../../../../../../../../src/workos-config";
 import { withWorkosRequest } from "../../../../../../../../src/workos-request";
 
 export async function POST(request: NextRequest, context: { params: Promise<{ matterId: string; holdId: string }> }) {
-  const { holdId } = await context.params;
+  const { matterId, holdId } = await context.params;
   return withWorkosRequest(request, getWorkosConfig(), async (identity) =>
     makeSearchGovernanceOperations(getWebDatabasePool(), identity).releaseLitigationHold(
-      holdId, await request.json().catch(() => null)));
+      holdId, await request.json().catch(() => null), matterId));
 }

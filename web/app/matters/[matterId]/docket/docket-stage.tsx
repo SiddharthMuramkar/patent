@@ -14,25 +14,35 @@ type DocketPayload = {
   incidents: Array<{ incident_id: string; jurisdiction: string; reason: string; resolved: boolean }>;
 };
 
-export function MatterDocketStage({ matterId }: { matterId: string }) {
+export function MatterDocketStage({ matterId, isSample }: { matterId: string; isSample: boolean }) {
   const [data, setData] = useState<DocketPayload | null>(null);
-  const [familyRef, setFamilyRef] = useState("FAM-2026-001");
+  const [familyRef, setFamilyRef] = useState(isSample ? "SAMPLE-FAMILY" : "");
   const [selectedFamilyId, setSelectedFamilyId] = useState("");
+  const [selectedAppId, setSelectedAppId] = useState("");
   const [office, setOffice] = useState("US");
-  const [appNumber, setAppNumber] = useState("19/123,456");
+  const [appNumber, setAppNumber] = useState(isSample ? "19/123,456" : "");
   const [appType, setAppType] = useState("utility");
-  const [filingDate, setFilingDate] = useState("2026-02-01");
+  const [filingDate, setFilingDate] = useState(() => isSample ? new Date(Date.now() - 86_400_000).toISOString().slice(0, 10) : "");
+  const [eventType, setEventType] = useState("filing");
+  const [eventDate, setEventDate] = useState(() => isSample ? new Date(Date.now() - 86_400_000).toISOString().slice(0, 10) : "");
+  const [receiptRef, setReceiptRef] = useState(isSample ? "SAMPLE-FILING-RECEIPT" : "");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   const load = useCallback(async () => {
-    const res = await fetch(`/api/tenancy/matters/${matterId}/docket`);
-    if (res.ok) {
+    try {
+      const res = await fetch(`/api/tenancy/matters/${matterId}/docket`);
+      if (!res.ok) throw new Error("Unable to load this matter's docket.");
       const payload = (await res.json()) as DocketPayload;
       setData(payload);
       if (payload.families[0]?.family_id) {
         setSelectedFamilyId((prev) => prev || payload.families[0].family_id);
       }
+      if (payload.applications[0]?.application_id) {
+        setSelectedAppId((prev) => prev || payload.applications[0].application_id);
+      }
+    } catch (error) {
+      setNotice({ tone: "error", text: error instanceof Error ? error.message : "Unable to load this docket." });
     }
   }, [matterId]);
 
@@ -43,19 +53,17 @@ export function MatterDocketStage({ matterId }: { matterId: string }) {
   async function postDocket(body: Record<string, unknown>, okMsg: string) {
     setBusy(true);
     setNotice(null);
-    const res = await fetch(`/api/tenancy/matters/${matterId}/docket`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const json = await res.json().catch(() => ({}));
-    setBusy(false);
-    if (!res.ok) {
-      setNotice({ tone: "error", text: json.error || "Docketing action failed." });
-      return;
-    }
-    setNotice({ tone: "ok", text: okMsg });
-    await load();
+    try {
+      const res = await fetch(`/api/tenancy/matters/${matterId}/docket`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.message || json.error || "Docketing action failed.");
+      setNotice({ tone: "ok", text: okMsg });
+      await load();
+    } catch (error) {
+      setNotice({ tone: "error", text: error instanceof Error ? error.message : "Docketing action failed." });
+    } finally { setBusy(false); }
   }
 
   return (
@@ -92,7 +100,7 @@ export function MatterDocketStage({ matterId }: { matterId: string }) {
               type="button"
               className="ps-btn ps-btn-primary"
               style={{ alignSelf: "end" }}
-              disabled={busy}
+              disabled={busy || !familyRef.trim()}
               onClick={() => postDocket({ action: "create_family", familyRef }, `Created patent family ${familyRef}.`)}
             >
               Create Family
@@ -147,7 +155,7 @@ export function MatterDocketStage({ matterId }: { matterId: string }) {
             <button
               type="button"
               className="ps-btn ps-btn-primary"
-              disabled={busy || !selectedFamilyId}
+              disabled={busy || !selectedFamilyId || !appNumber.trim() || !filingDate}
               onClick={() =>
                 postDocket(
                   {
@@ -167,6 +175,67 @@ export function MatterDocketStage({ matterId }: { matterId: string }) {
           </div>
         </Card>
       </div>
+
+      <Card
+        title="3. Record Office Event (Arm Statutory Deadlines)"
+        subtitle="Record an immutable filing receipt, office action, FER, notice of allowance, or grant event to compute deterministic rule-pack deadlines."
+      >
+        <div className="ps-grid-3">
+          <label className="ps-field">
+            <span className="ps-label">Application</span>
+            <select className="ps-select" value={selectedAppId} onChange={(e) => setSelectedAppId(e.target.value)}>
+              <option value="">Select application…</option>
+              {(data?.applications ?? []).map((a) => (
+                <option key={a.application_id} value={a.application_id}>
+                  [{a.office}] {a.application_number} ({a.application_type})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="ps-field">
+            <span className="ps-label">Office Event Type</span>
+            <select className="ps-select" value={eventType} onChange={(e) => setEventType(e.target.value)}>
+              <option value="filing">Filing Receipt (filing)</option>
+              <option value="office_action">Office Action Mailed (office_action)</option>
+              <option value="fer_issued">India FER Issued (fer_issued)</option>
+              <option value="notice_of_allowance">Notice of Allowance (notice_of_allowance)</option>
+              <option value="patent_grant">Patent Grant (patent_grant)</option>
+            </select>
+          </label>
+          <label className="ps-field">
+            <span className="ps-label">Event / Mail Date</span>
+            <input type="date" className="ps-input" value={eventDate} onChange={(e) => setEventDate(e.target.value)} />
+          </label>
+        </div>
+        <div className="ps-row">
+          <label className="ps-field" style={{ flex: "1 1 18rem" }}>
+            <span className="ps-label">Official Receipt Reference (hashed to SHA-256)</span>
+            <input className="ps-input" value={receiptRef} onChange={(e) => setReceiptRef(e.target.value)} />
+          </label>
+          <button
+            type="button"
+            className="ps-btn ps-btn-primary"
+            style={{ alignSelf: "end" }}
+            disabled={busy || !selectedAppId || !receiptRef.trim() || !eventDate}
+            onClick={() =>
+              postDocket(
+                {
+                  action: "record_event",
+                  applicationId: selectedAppId,
+                  eventType,
+                  eventDate,
+                  ...(eventType === "filing" ? { filingDate: eventDate } : {}),
+                  ...(eventType === "patent_grant" ? { grantDate: eventDate } : {}),
+                  receiptContent: receiptRef.trim(),
+                },
+                `Recorded '${eventType}' event and armed matching statutory deadlines.`,
+              )
+            }
+          >
+            Record Event & Arm Deadlines
+          </button>
+        </div>
+      </Card>
 
       <Card title={`Statutory Deadlines (${data?.deadlines.length ?? 0})`}>
         {(data?.deadlines.length ?? 0) === 0 ? (

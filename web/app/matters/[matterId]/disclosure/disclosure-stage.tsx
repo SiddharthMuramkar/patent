@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { SAMPLE_DISCLOSURE } from "../../../../src/sample-matter";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Callout, Card, EmptyState, PageHeader, formatShortDateTime } from "../../../components/ui";
 
@@ -30,6 +32,7 @@ type KgHypothesis = {
   description: string;
   status: string;
   rationale?: string;
+  nodeType?: string;
 };
 
 type KgEdge = {
@@ -52,6 +55,21 @@ type DisclosureState = {
     sources?: Array<{ sourceId: string; kind?: string; text?: string }>;
   } | null;
   gaps?: Array<{ gapId: string; checklistKey: string; description: string; status: string }>;
+  interview?: InterviewState | null;
+};
+
+type InterviewQuestion = { checklistKey: string; text: string; blocking?: boolean };
+type InterviewState = {
+  sessionId: string;
+  status: string;
+  questions?: InterviewQuestion[];
+  exitState?: { blockingItems?: Array<{ key: string; question: string }>; openGaps?: Array<{ gapId: string; checklistKey: string; description: string }> };
+};
+
+const compoundParts: Record<string, Array<{ key: string; label: string }>> = {
+  problem_field: [{ key: "problem", label: "Technical problem" }, { key: "field", label: "Technical field" }],
+  sequence: [{ key: "firstStep", label: "First step" }, { key: "nextStep", label: "Next step" }],
+  architecture_data_flow: [{ key: "component", label: "Component or subsystem" }, { key: "dataFlow", label: "Data or signal flow" }],
 };
 
 type WorkflowCmd = {
@@ -62,16 +80,8 @@ type WorkflowCmd = {
   updatedAt: string | null;
 };
 
-const SAMPLE_DISCLOSURE = [
-  "Invention: Tabletop Lunar Regolith Optical Sorter.",
-  "A striped inclined vibrating ramp feeds regolith particles onto a matte sorting tray bounded by a resilient felt stop along the lower edge.",
-  "A dual-band optical sensor mounted 40 mm above the tray measures reflectance contrast between ilmenite grains larger than 200 microns and basaltic fines.",
-  "When reflectance exceeds the calibrated threshold, a closed-loop microcontroller triggers a pneumatic diverter valve within 12 milliseconds to route ilmenite into a collection chute.",
-  "Ramp vibration frequency is regulated between 35 Hz and 55 Hz based on optical density so grains form a single monolayer prior to inspection.",
-  "In an alternative embodiment, an electrostatic deflector plate replaces the pneumatic valve for vacuum-chamber operation.",
-].join("\n\n");
-
-export function DisclosureStage({ matterId }: { matterId: string }) {
+export function DisclosureStage({ matterId, isSample }: { matterId: string; isSample: boolean }) {
+  const router = useRouter();
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [kg, setKg] = useState<DisclosureState | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowCmd[]>([]);
@@ -83,10 +93,20 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
   const [notice, setNotice] = useState<{ tone: "ok" | "error" | "warn" | "info"; text: string } | null>(null);
 
   // Interview state
-  const [interviewSessionId, setInterviewSessionId] = useState<string | null>(null);
-  const [interviewQuestions, setInterviewQuestions] = useState<Array<{ checklistKey: string; prompt: string }>>([]);
-  const [answerKey, setAnswerKey] = useState("parameters_thresholds");
+  const [interview, setInterview] = useState<InterviewState | null>(null);
+  const [answerKey, setAnswerKey] = useState("");
   const [answerText, setAnswerText] = useState("");
+  const [answerParts, setAnswerParts] = useState<Record<string, string>>({});
+  const [editingHypothesis, setEditingHypothesis] = useState<{ id: string; label: string; description: string } | null>(null);
+  const interviewSessionId = interview?.sessionId;
+  const interviewQuestions = interview?.questions ?? [];
+
+  const updateInterview = useCallback((state: InterviewState) => {
+    setInterview(state);
+    setAnswerKey((state.questions ?? [])[0]?.checklistKey ?? "");
+    setAnswerText("");
+    setAnswerParts({});
+  }, []);
 
   const loadAll = useCallback(async () => {
     const [uRes, dRes, wRes, pRes] = await Promise.all([
@@ -100,7 +120,12 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
       setUploads(Array.isArray(uData.uploads) ? uData.uploads : []);
     }
     if (dRes.ok) {
-      setKg((await dRes.json()) as DisclosureState);
+      const state = (await dRes.json()) as DisclosureState;
+      setKg(state);
+      if (state.interview) {
+        setInterview(state.interview);
+        setAnswerKey((key) => key || state.interview?.questions?.[0]?.checklistKey || "");
+      }
     }
     if (wRes.ok) {
       const wData = await wRes.json();
@@ -115,15 +140,19 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
   }, [matterId]);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll().catch(() => setNotice({ tone: "error", text: "Unable to load the disclosure. Refresh to retry." }));
   }, [loadAll]);
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setFilename(file.name);
-    const text = await file.text();
-    setContentText(text);
+    try {
+      if (file.size > 2 * 1024 * 1024) throw new Error("Choose a text or Markdown file smaller than 2 MB.");
+      setFilename(file.name);
+      setContentText(await file.text());
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Unable to read the file." });
+    }
   }
 
   async function uploadNotes() {
@@ -200,24 +229,28 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
     }
   }
 
-  async function decideHypothesis(hypothesisId: string, decision: "accept" | "reject") {
+  async function decideHypothesis(hypothesisId: string, decision: "accept" | "reject" | "edit") {
     setBusy(true);
     setNotice(null);
     try {
       const res = await fetch(`/api/tenancy/matters/${matterId}/disclosure`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          action: "decide_hypothesis",
-          hypothesisId,
-          decision,
-          reason: decision === "accept" ? "Inventor verified in Stage 2 review" : "Rejected during Stage 2 review",
+        body: JSON.stringify(interviewSessionId && interview?.status !== "advanced" ? {
+          action: "answer_interview", sessionId: interviewSessionId,
+          hypothesisDecisions: [{ hypothesisId, decision, edited: decision === "edit" ? editingHypothesis : undefined }],
+        } : {
+          action: "decide_hypothesis", hypothesisId, decision,
+          edited: decision === "edit" ? editingHypothesis : undefined,
+          reason: decision === "reject" ? "Rejected during Stage 2 review" : "Inventor verified in Stage 2 review",
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not record hypothesis decision.");
       await loadAll();
-      setNotice({ tone: "ok", text: `Hypothesis ${hypothesisId} ${decision === "accept" ? "accepted into eligible KG" : "rejected"}.` });
+      if (data.sessionId) updateInterview(data as InterviewState);
+      setEditingHypothesis(null);
+      setNotice({ tone: "ok", text: decision === "reject" ? "Hypothesis rejected." : "Inventor-confirmed detail added to the disclosure." });
     } catch (err) {
       setNotice({ tone: "error", text: err instanceof Error ? err.message : "Decision failed." });
     } finally {
@@ -236,11 +269,9 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not start gap interview (extract KG first).");
-      setInterviewSessionId(data.sessionId);
+      updateInterview(data as InterviewState);
       const qs = Array.isArray(data.questions) ? data.questions : [];
-      setInterviewQuestions(qs);
-      if (qs[0]?.checklistKey) setAnswerKey(qs[0].checklistKey);
-      setNotice({ tone: "ok", text: `Interview started (${qs.length} targeted gap question(s) generated).` });
+      setNotice({ tone: "ok", text: qs.length ? `Interview started (${qs.length} targeted questions).` : "No additional interview questions. Review any proposals or confirm the disclosure." });
     } catch (err) {
       setNotice({ tone: "error", text: err instanceof Error ? err.message : "Interview failed." });
     } finally {
@@ -250,8 +281,9 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
 
   async function submitInterviewAnswer(unknown = false) {
     if (!interviewSessionId) return;
-    if (!unknown && !answerText.trim()) {
-      setNotice({ tone: "error", text: "Enter a grounded technical answer, or click 'I don't know' to log a coverage gap." });
+    const fields = compoundParts[answerKey];
+    if (!unknown && (fields ? fields.some(({ key }) => !answerParts[key]?.trim()) : !answerText.trim())) {
+      setNotice({ tone: "error", text: "Complete the technical answer, or choose ‘I don’t know’ to record a gap." });
       return;
     }
     setBusy(true);
@@ -265,18 +297,17 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
           sessionId: interviewSessionId,
           answers: unknown
             ? [{ checklistKey: answerKey, decision: "I_DONT_KNOW", text: "Inventor does not currently know this parameter." }]
-            : [{ checklistKey: answerKey, text: answerText.trim() }],
+            : [{ checklistKey: answerKey, ...(fields ? { parts: Object.fromEntries(fields.map(({ key }) => [key, answerParts[key].trim()])) } : { text: answerText.trim() }) }],
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not record interview answer.");
-      setAnswerText("");
       await loadAll();
+      updateInterview(data as InterviewState);
       setNotice({
         tone: "ok",
-        text: unknown
-          ? `Logged explicit coverage gap for ${answerKey} (no invented facts).`
-          : `Attested inventor answer added to Disclosure KG under ${answerKey}.`,
+        text: unknown ? "Recorded a gap. You can answer it later; unsupported content remains blocked."
+          : "Inventor-attested answer saved.",
       });
     } catch (err) {
       setNotice({ tone: "error", text: err instanceof Error ? err.message : "Answer submission failed." });
@@ -285,9 +316,27 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
     }
   }
 
+  async function confirmAdvance() {
+    if (!interviewSessionId) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/tenancy/matters/${matterId}/disclosure`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "confirm_advance", sessionId: interviewSessionId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.advanced !== true) throw new Error(data.message || data.error || "Outstanding mandatory gaps must be resolved before confirmation.");
+      updateInterview({ ...data, questions: [] });
+      router.push(`/matters/${matterId}/claims`);
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Could not confirm the disclosure." });
+    } finally { setBusy(false); }
+  }
+
   const nodes = kg?.document?.nodes ?? [];
   const edges = kg?.document?.edges ?? [];
-  const hypotheses = (kg?.document?.hypotheses ?? []).filter((h) => h.status === "quarantined" || !h.status);
+  const hypotheses = (kg?.document?.hypotheses ?? []).filter((h) => h.status === "pending" || h.status === "quarantined" || !h.status);
   const latestExtract = workflows.find((w) => w.phase === "disclosure_extract");
 
   return (
@@ -326,18 +375,12 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
         <Card
           title="1. Upload or Paste Inventor Notes"
           subtitle="Plain text or Markdown disclosures are hashed and indexed for span-anchored extraction."
-          action={
-            <button
-              type="button"
-              className="ps-btn ps-btn-sm"
-              onClick={() => {
-                setFilename("moon-sorter-disclosure.txt");
-                setContentText(SAMPLE_DISCLOSURE);
-              }}
-            >
-              Insert Sample Disclosure
-            </button>
-          }
+          action={isSample && (
+            <button type="button" className="ps-btn ps-btn-sm" onClick={() => {
+              setFilename("moon-sorter-disclosure.txt");
+              setContentText(SAMPLE_DISCLOSURE);
+            }}>Insert Sample Disclosure</button>
+          )}
         >
           <div className="ps-grid-2">
             <label className="ps-field">
@@ -388,7 +431,7 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
           {uploads.length === 0 ? (
             <EmptyState
               title="No disclosure documents yet"
-              description="Paste your inventor notes on the left (or click 'Insert Sample Disclosure') and upload to begin."
+              description="Paste your inventor notes or choose a plain-text file, then upload to begin."
             />
           ) : (
             <div className="ps-stack-sm">
@@ -434,6 +477,7 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
                     >
                       Accept into KG
                     </button>
+                    <button type="button" className="ps-btn ps-btn-sm" disabled={busy} onClick={() => setEditingHypothesis({ id: h.id, label: h.label, description: h.description })}>Edit proposal</button>
                     <button
                       type="button"
                       className="ps-btn ps-btn-sm ps-btn-danger"
@@ -445,6 +489,11 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
                   </div>
                 </div>
                 <p className="ps-small" style={{ marginTop: "0.45rem" }}>{h.description}</p>
+                {editingHypothesis?.id === h.id && <div className="ps-stack-sm">
+                  <label className="ps-field"><span className="ps-label">Verified label</span><input className="ps-input" value={editingHypothesis.label} onChange={(e) => setEditingHypothesis({ ...editingHypothesis, label: e.target.value })}/></label>
+                  <label className="ps-field"><span className="ps-label">Verified description</span><textarea className="ps-textarea" value={editingHypothesis.description} onChange={(e) => setEditingHypothesis({ ...editingHypothesis, description: e.target.value })}/></label>
+                  <div className="ps-row"><button type="button" className="ps-btn ps-btn-primary" disabled={busy || !editingHypothesis.label.trim() || !editingHypothesis.description.trim()} onClick={() => decideHypothesis(h.id, "edit")}>Confirm edited facts</button><button type="button" className="ps-btn" onClick={() => setEditingHypothesis(null)}>Cancel</button></div>
+                </div>}
               </div>
             ))}
           </div>
@@ -525,60 +574,31 @@ export function DisclosureStage({ matterId }: { matterId: string }) {
             disabled={busy || nodes.length === 0}
             onClick={startInterview}
           >
-            {interviewSessionId ? "Refresh Gap Questions" : "Start Gap Interview"}
+            {interviewSessionId ? "Start New Gap Interview" : "Start Gap Interview"}
           </button>
         }
       >
         {interviewSessionId ? (
           <div className="ps-stack-sm">
-            {interviewQuestions.length > 0 && (
-              <div className="ps-callout ps-callout-info">
-                <strong>Targeted Checklist Prompts</strong>
-                <ul style={{ margin: "0.3rem 0 0", paddingLeft: "1.2rem" }}>
-                  {interviewQuestions.slice(0, 5).map((q) => (
-                    <li key={q.checklistKey}>
-                      <span className="ps-mono">{q.checklistKey}</span>: {q.prompt}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            <div className="ps-grid-2">
-              <label className="ps-field">
-                <span className="ps-label">Checklist Topic</span>
-                <select className="ps-select" value={answerKey} onChange={(e) => setAnswerKey(e.target.value)}>
-                  <option value="parameters_thresholds">Parameters & Thresholds</option>
-                  <option value="worked_embodiment">Worked Embodiment</option>
-                  <option value="alternatives">Alternative Embodiments</option>
-                  <option value="technical_effect">Technical Effect</option>
-                  <option value="observability_artifacts">Observability Artifacts</option>
-                  <option value="glossary_terms">Glossary Terms</option>
-                </select>
-              </label>
-              <label className="ps-field">
-                <span className="ps-label">Inventor-Attested Answer</span>
-                <input
-                  className="ps-input"
-                  placeholder="e.g., Operating pressure is maintained at 1.8 bar ± 0.1 bar."
-                  value={answerText}
-                  onChange={(e) => setAnswerText(e.target.value)}
-                />
-              </label>
-            </div>
-            <div className="ps-row">
-              <button type="button" className="ps-btn ps-btn-sm ps-btn-primary" disabled={busy} onClick={() => submitInterviewAnswer(false)}>
-                Save Attested Answer to KG
-              </button>
-              <button type="button" className="ps-btn ps-btn-sm" disabled={busy} onClick={() => submitInterviewAnswer(true)}>
-                Mark “I Don’t Know” (Log Gap)
-              </button>
-            </div>
+            {interview?.status === "advanced" ? <Callout tone="ok" title="Disclosure confirmed">Continue to claims.</Callout> : <>
+              {interviewQuestions.length > 0 && <div className="ps-stack-sm">
+                <p className="ps-label">Choose a question to answer</p>
+                {interviewQuestions.map((q) => <button key={q.checklistKey} type="button" aria-pressed={answerKey === q.checklistKey} className={answerKey === q.checklistKey ? "ps-btn ps-btn-primary" : "ps-btn"} style={{ whiteSpace: "normal", textAlign: "left", justifyContent: "start" }} onClick={() => { setAnswerKey(q.checklistKey); setAnswerText(""); setAnswerParts({}); }}>{q.text}{q.blocking ? " (required)" : ""}</button>)}
+              </div>}
+              {(kg?.gaps ?? []).filter((g) => g.status === "open").map((g) => <Callout key={g.gapId} tone="warn" title="Unanswered technical detail">{g.description}<div className="ps-row"><button type="button" className="ps-btn ps-btn-sm" onClick={() => { setAnswerKey(g.checklistKey); setAnswerText(""); setAnswerParts({}); }}>Answer this gap</button></div></Callout>)}
+              {answerKey && <div className="ps-stack-sm">
+                {compoundParts[answerKey] ? compoundParts[answerKey].map(({ key, label }) => <label className="ps-field" key={key}><span className="ps-label">{label}</span><textarea rows={3} className="ps-textarea" value={answerParts[key] ?? ""} onChange={(e) => setAnswerParts((prev) => ({ ...prev, [key]: e.target.value }))}/></label>) : <label className="ps-field"><span className="ps-label">Inventor-attested answer</span><textarea rows={4} className="ps-textarea" value={answerText} onChange={(e) => setAnswerText(e.target.value)}/></label>}
+                <div className="ps-row">
+                  <button type="button" className="ps-btn ps-btn-primary" disabled={busy} onClick={() => submitInterviewAnswer(false)}>Save Attested Answer to KG</button>
+                  <button type="button" className="ps-btn" disabled={busy} onClick={() => submitInterviewAnswer(true)}>I don't know — record a gap</button>
+                </div>
+              </div>}
+              {interview?.status === "ready_to_advance" && <Callout tone="ok" title="Ready to confirm">The required interview answers have been recorded. Verify the disclosure above before continuing.</Callout>}
+              <button type="button" className="ps-btn ps-btn-primary" disabled={busy || hypotheses.length > 0 || (interview?.exitState?.blockingItems?.length ?? 0) > 0 || (kg?.gaps ?? []).some((g) => g.status === "open") || interviewQuestions.some((q) => q.blocking)} onClick={confirmAdvance}>Confirm Disclosure & Continue to Claims →</button>
+            </>}
           </div>
         ) : (
-          <p className="ps-small ps-muted">
-            Once your Knowledge Graph is extracted, start a targeted gap interview to add inventor-attested parameters,
-            alternatives, or definitions before moving to claims.
-          </p>
+          <p className="ps-small ps-muted">After extracting your disclosure, start the interview to fill technical gaps before moving to claims.</p>
         )}
 
         <div className="ps-row-between" style={{ paddingTop: "0.5rem", borderTop: "1px solid var(--rule)" }}>

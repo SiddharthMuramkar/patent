@@ -3,12 +3,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Callout, Card, EmptyState, PageHeader } from "../../../components/ui";
 
+type MatterGatePayload = {
+  blocked?: boolean;
+  hardStop?: boolean;
+  reasons?: Array<string | { code?: string; message?: string }>;
+};
+
 export function ProfilesStage({ matterId }: { matterId: string }) {
-  const [gate, setGate] = useState<Record<string, unknown> | null>(null);
+  const [gate, setGate] = useState<MatterGatePayload | null>(null);
   const [packages, setPackages] = useState<Array<Record<string, unknown>>>([]);
-  const [pctRo, setPctRo] = useState("RO/US");
-  const [pctIsa, setPctIsa] = useState("ISA/US");
-  const [nationalOffice, setNationalOffice] = useState<"CN" | "JP" | "KR">("EP" as unknown as "CN");
+  const [pctRo, setPctRo] = useState<"RO/US" | "RO/IN" | "RO/IB" | "RO/EP">("RO/US");
+  const [pctIsa, setPctIsa] = useState<"ISA/US" | "ISA/EP" | "ISA/IN">("ISA/US");
+  const [epoRoute, setEpoRoute] = useState<"euro_direct" | "euro_pct">("euro_direct");
+  const [epoLanguage, setEpoLanguage] = useState<"EN" | "FR" | "DE">("EN");
+  const [nationalOffice, setNationalOffice] = useState<"CN" | "JP" | "KR">("CN");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
 
@@ -17,7 +25,7 @@ export function ProfilesStage({ matterId }: { matterId: string }) {
       fetch(`/api/tenancy/matters/${matterId}/profiles`),
       fetch(`/api/tenancy/matters/${matterId}/profiles/packages`),
     ]);
-    if (gRes.ok) setGate((await gRes.json()) as Record<string, unknown>);
+    if (gRes.ok) setGate((await gRes.json()) as MatterGatePayload);
     if (pRes.ok) {
       const d = await pRes.json();
       setPackages(Array.isArray(d) ? d : Array.isArray(d.packages) ? d.packages : []);
@@ -25,72 +33,101 @@ export function ProfilesStage({ matterId }: { matterId: string }) {
   }, [matterId]);
 
   useEffect(() => {
-    setNationalOffice("CN");
     void loadAll();
   }, [loadAll]);
+
+  async function buildCanonicalIrFromMatter(): Promise<Record<string, unknown>> {
+    const draftRes = await fetch(`/api/tenancy/matters/${matterId}/draft`);
+    const draft = draftRes.ok ? ((await draftRes.json()) as Record<string, unknown>) : {};
+    const spec = (draft.latestSpec as { assembly?: { sections?: Array<{ heading?: string; paragraphs?: Array<{ text?: string }> }> } } | null) ?? null;
+    const claimRev = (draft.latestClaimRevision as { claimTree?: { claims?: Array<{ number?: number; text?: string }> } } | null) ?? null;
+    const description = (spec?.assembly?.sections ?? [])
+      .flatMap((s) => (s.paragraphs ?? []).map((p) => p.text ?? ""))
+      .filter(Boolean)
+      .join("\n\n");
+    const claims = (claimRev?.claimTree?.claims ?? []).map((c, idx) => ({
+      number: c.number ?? idx + 1,
+      text: c.text ?? `Claim ${idx + 1}.`,
+    }));
+    return {
+      sourceLanguage: "en",
+      title: "Patent Specification Review Draft",
+      abstract: description.slice(0, 400) || "Technical disclosure prepared for human practitioner review.",
+      description: description || "Detailed technical description grounded in inventor-supplied disclosure notes.",
+      claims: claims.length > 0 ? claims : [{ number: 1, text: "A system comprising an optical sorting assembly." }],
+    };
+  }
 
   async function runPctPlan() {
     setBusy(true);
     setNotice(null);
+    const ir = await buildCanonicalIrFromMatter();
     const res = await fetch(`/api/tenancy/matters/${matterId}/profiles/pct`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        receivingOffice: pctRo,
+        ro: pctRo,
         isa: pctIsa,
-        applicantResidence: "US",
-        applicantNationality: "US",
-        filingLanguage: "en",
+        ir,
       }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) {
-      setNotice({ tone: "error", text: data.error || "Could not evaluate PCT Chapter I profile." });
+      setNotice({ tone: "error", text: data.error || data.code || "Could not evaluate PCT Chapter I profile." });
       return;
     }
-    setNotice({ tone: "ok", text: `Saved PCT Chapter I profile (${pctRo} / ${pctIsa}).` });
+    setNotice({ tone: "ok", text: `Assembled PCT Chapter I profile (${pctRo} / ${pctIsa}).` });
     await loadAll();
   }
 
   async function runEpoCheck() {
     setBusy(true);
     setNotice(null);
+    const ir = await buildCanonicalIrFromMatter();
     const res = await fetch(`/api/tenancy/matters/${matterId}/profiles/epo`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ checkRule43: true, checkArt123_2: true }),
+      body: JSON.stringify({
+        routeKind: epoRoute,
+        language: epoLanguage,
+        ir,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) {
-      setNotice({ tone: "error", text: data.error || "Could not run EPO Rule 43 / Art. 123(2) check." });
+      setNotice({ tone: "error", text: data.error || data.code || "Could not run EPO Rule 43 / Art. 123(2) check." });
       return;
     }
-    setNotice({ tone: "ok", text: "EPO Rule 43 & Art. 123(2) structural check recorded." });
+    setNotice({ tone: "ok", text: `EPO ${epoRoute} (${epoLanguage}) Rule 43 & Art. 123(2) package recorded.` });
     await loadAll();
   }
 
   async function createNationalHandoff() {
     setBusy(true);
     setNotice(null);
+    const ir = await buildCanonicalIrFromMatter();
     const res = await fetch(`/api/tenancy/matters/${matterId}/profiles/national/handoff`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        office: nationalOffice,
-        notes: `${nationalOffice} national-phase translation & local-agent handoff bundle`,
+        jurisdiction: nationalOffice,
+        routeKind: "pct_national_phase",
+        ir,
       }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) {
-      setNotice({ tone: "error", text: data.error || `Could not create ${nationalOffice} handoff.` });
+      setNotice({ tone: "error", text: data.error || data.code || `Could not create ${nationalOffice} handoff.` });
       return;
     }
     setNotice({ tone: "ok", text: `Created ${nationalOffice} national-phase handoff bundle for local associate counsel.` });
     await loadAll();
   }
+
+  const gateReasons = Array.isArray(gate?.reasons) ? gate.reasons : [];
 
   return (
     <div className="ps-stack-lg">
@@ -112,20 +149,31 @@ export function ProfilesStage({ matterId }: { matterId: string }) {
 
       {gate && (
         <Card title="International Profile Gate Summary">
-          <div className="ps-row">
-            <Badge tone="zdr">Profiles Ready</Badge>
-            <span className="ps-small ps-muted">
-              Country-specific profiles remain gated behind verification packs and human counsel sign-off.
-            </span>
+          <div className="ps-stack-sm">
+            <div className="ps-row">
+              <Badge tone={gate.blocked ? "warn" : "zdr"}>
+                {gate.blocked ? "Gated — Prerequisites Required" : "Matter Gate Cleared"}
+              </Badge>
+              <span className="ps-small ps-muted">
+                Country-specific profiles remain fail-closed behind operator profile verification packs, foreign-filing clearances, and human counsel sign-off.
+              </span>
+            </div>
+            {gateReasons.length > 0 && (
+              <ul className="ps-small ps-muted" style={{ margin: 0, paddingLeft: "1.2rem" }}>
+                {gateReasons.map((r, i) => (
+                  <li key={i}>{typeof r === "string" ? r : `${r.code ?? "gate"}: ${r.message ?? ""}`}</li>
+                ))}
+              </ul>
+            )}
           </div>
         </Card>
       )}
 
       <div className="ps-grid-3">
-        <Card title="PCT Chapter I (RO / ISA)" subtitle="Validate Receiving Office & International Searching Authority rules.">
+        <Card title="PCT Chapter I (RO / ISA)" subtitle="Validate allowlisted Receiving Office & International Searching Authority pairs.">
           <label className="ps-field">
             <span className="ps-label">Receiving Office</span>
-            <select className="ps-select" value={pctRo} onChange={(e) => setPctRo(e.target.value)}>
+            <select className="ps-select" value={pctRo} onChange={(e) => setPctRo(e.target.value as "RO/US" | "RO/IN" | "RO/IB" | "RO/EP")}>
               <option value="RO/US">RO/US (USPTO)</option>
               <option value="RO/IN">RO/IN (IP India)</option>
               <option value="RO/IB">RO/IB (WIPO IB)</option>
@@ -134,11 +182,10 @@ export function ProfilesStage({ matterId }: { matterId: string }) {
           </label>
           <label className="ps-field">
             <span className="ps-label">International Searching Authority</span>
-            <select className="ps-select" value={pctIsa} onChange={(e) => setPctIsa(e.target.value)}>
+            <select className="ps-select" value={pctIsa} onChange={(e) => setPctIsa(e.target.value as "ISA/US" | "ISA/EP" | "ISA/IN")}>
               <option value="ISA/US">ISA/US</option>
               <option value="ISA/EP">ISA/EP</option>
               <option value="ISA/IN">ISA/IN</option>
-              <option value="ISA/KR">ISA/KR</option>
             </select>
           </label>
           <button type="button" className="ps-btn ps-btn-primary" disabled={busy} onClick={runPctPlan}>
@@ -147,16 +194,27 @@ export function ProfilesStage({ matterId }: { matterId: string }) {
         </Card>
 
         <Card title="EPO Structural Linter" subtitle="Rule 43 two-part claim structure, 15-claim fee threshold & Art. 123(2) check.">
-          <p className="ps-small ps-muted">
-            Checks reference signs in parentheses, claim count beyond 15 (EPO excess claim fees), and added-matter risk
-            against your frozen specification baseline.
-          </p>
+          <label className="ps-field">
+            <span className="ps-label">EPO Filing Route</span>
+            <select className="ps-select" value={epoRoute} onChange={(e) => setEpoRoute(e.target.value as "euro_direct" | "euro_pct")}>
+              <option value="euro_direct">Euro-Direct (EPC)</option>
+              <option value="euro_pct">Euro-PCT Regional Phase</option>
+            </select>
+          </label>
+          <label className="ps-field">
+            <span className="ps-label">Filing Language</span>
+            <select className="ps-select" value={epoLanguage} onChange={(e) => setEpoLanguage(e.target.value as "EN" | "FR" | "DE")}>
+              <option value="EN">EN — English</option>
+              <option value="FR">FR — French</option>
+              <option value="DE">DE — German</option>
+            </select>
+          </label>
           <button type="button" className="ps-btn ps-btn-primary" disabled={busy} onClick={runEpoCheck}>
             Run EPO Rule 43 / Art. 123(2) Check
           </button>
         </Card>
 
-        <Card title="CN / JP / KR National Phase Handoff" subtitle="Prepare local-agent translation handoff packets (never auto-filed).">
+        <Card title="CN / JP / KR National Phase Handoff" subtitle="Prepare local-agent translation handoff packets (requires attached local agent External Guest; never auto-filed).">
           <label className="ps-field">
             <span className="ps-label">Target National Office</span>
             <select
@@ -179,7 +237,7 @@ export function ProfilesStage({ matterId }: { matterId: string }) {
         {packages.length === 0 ? (
           <EmptyState
             title="No international profile packages rendered yet"
-            description="Configure PCT, EPO, or CN/JP/KR profiles above to generate profile-specific DOCX review bundles."
+            description="Configure PCT, EPO, or CN/JP/KR profiles above once your profile verification pack is enabled to generate profile-specific DOCX review bundles."
           />
         ) : (
           <div className="ps-stack-sm">

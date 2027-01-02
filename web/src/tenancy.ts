@@ -1,6 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { OrgRole, ReadIdentity, UserIdentity } from "./access";
+import { ensureMatterKeyOnClient, type KeyCustodyPort } from "./crypto";
+import { storeUploadText } from "./upload-content";
+import { SAMPLE_MATTER_TITLE, SAMPLE_DISCLOSURE, SAMPLE_DISCLOSURE_FILENAME } from "./sample-matter";
 
 export const orgRoles: readonly OrgRole[] = ["tenant_owner", "tenant_admin", "practitioner", "searcher", "member"] as const;
 export const matterRoles = [
@@ -41,7 +44,7 @@ export type MatterSummary = {
   updatedAt: string;
 };
 
-export type TenancyOptions = { now?: () => Date };
+export type TenancyOptions = { now?: () => Date; keyCustody?: KeyCustodyPort };
 
 const headers = { "cache-control": "private, no-store" };
 
@@ -379,7 +382,11 @@ export function makeTenancyOperations(pool: Pool, readIdentity: ReadIdentity, op
       }, 200);
     },
 
-    async createMatter(input: unknown): Promise<Response> {
+    async createSampleMatter(): Promise<Response> {
+      return this.createMatter({ title: SAMPLE_MATTER_TITLE }, true);
+    },
+
+    async createMatter(input: unknown, isSample = false): Promise<Response> {
       const result = await actorContext();
       if ("denied" in result) return result.denied;
       const { context } = result;
@@ -394,9 +401,9 @@ export function makeTenancyOperations(pool: Pool, readIdentity: ReadIdentity, op
         await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: createdAt }, async (client) => {
           await client.query(
             `INSERT INTO patent.matters
-               (matter_id, tenant_id, title, owner_user_id, created_by_user_id, derived_from_matter_id, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-            [matterId, context.tenantId, title, context.userId, context.userId, null, createdAt.toISOString(), createdAt.toISOString()],
+               (matter_id, tenant_id, title, owner_user_id, created_by_user_id, derived_from_matter_id, created_at, updated_at, is_sample)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [matterId, context.tenantId, title, context.userId, context.userId, null, createdAt.toISOString(), createdAt.toISOString(), isSample],
           );
           await client.query(
             `INSERT INTO patent.matter_members
@@ -404,6 +411,44 @@ export function makeTenancyOperations(pool: Pool, readIdentity: ReadIdentity, op
              VALUES ($1, $2, $3, $4, $5, false, NULL, $6, $7)`,
             [randomUUID(), context.tenantId, matterId, context.userId, role, context.userId, createdAt.toISOString()],
           );
+          const hasDekTable = await client.query<{ present: string | null }>(
+            "SELECT to_regclass('patent.matter_dek_shares')::text AS present",
+          );
+          if (hasDekTable.rows[0]?.present) {
+            const initialized = await ensureMatterKeyOnClient(client, {
+              tenantId: context.tenantId,
+              matterId,
+              at: createdAt,
+              keyCustody: options.keyCustody,
+            });
+            initialized.dek.fill(0);
+          }
+          if (isSample) {
+            // The sample endpoint owns every byte seeded into the matter.
+            // A failed upload rolls back the matter and its membership as well.
+            const uploadId = randomUUID();
+            const content = Buffer.from(SAMPLE_DISCLOSURE, "utf8");
+            await client.query(
+              `INSERT INTO patent.matter_uploads
+                 (upload_id, tenant_id, matter_id, uploaded_by_user_id, filename, content_sha256, byte_size, created_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+              [uploadId, context.tenantId, matterId, context.userId, SAMPLE_DISCLOSURE_FILENAME,
+                createHash("sha256").update(content).digest("hex"), content.length, createdAt.toISOString()],
+            );
+            await storeUploadText(client, {
+              tenantId: context.tenantId,
+              matterId,
+              uploadId,
+              content,
+              createdAt,
+              keyCustody: options.keyCustody,
+            });
+            await recordAudit(client, {
+              tenantId: context.tenantId, matterId, actorUserId: context.userId,
+              eventType: "matter_upload_created", subjectId: uploadId,
+              details: { byteSize: content.length, sample: true }, createdAt,
+            });
+          }
           await recordAudit(client, {
             tenantId: context.tenantId,
             matterId,
@@ -418,6 +463,7 @@ export function makeTenancyOperations(pool: Pool, readIdentity: ReadIdentity, op
           matterId,
           tenantId: context.tenantId,
           title: title,
+          isSample,
           ownerUserId: context.userId,
           createdByUserId: context.userId,
           derivedFromMatterId: null,
@@ -429,17 +475,58 @@ export function makeTenancyOperations(pool: Pool, readIdentity: ReadIdentity, op
       }
     },
 
-    async listMatters(): Promise<Response> {
+    async listMatters(includeProgress = false): Promise<Response> {
       const result = await actorContext();
       if ("denied" in result) return result.denied;
       const { context } = result;
       try {
         const matters = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: now() }, async (client) => {
-          const rows = await client.query(
-            `SELECT matter_id, tenant_id, title, owner_user_id, created_by_user_id, derived_from_matter_id, created_at, updated_at
-               FROM patent.matters ORDER BY created_at, matter_id`,
-          );
-          return rows.rows.map(mapMatter);
+          if (!includeProgress) {
+            const rows = await client.query(
+              `SELECT matter_id, tenant_id, title, owner_user_id, created_by_user_id, derived_from_matter_id, created_at, updated_at
+                 FROM patent.matters ORDER BY created_at, matter_id`,
+            );
+            return rows.rows.map(mapMatter);
+          }
+          // Status reflects persisted, RLS-visible workflow artifacts. Re-open the first incomplete stage.
+          const rows = await client.query(`
+            SELECT m.*, c.status AS compliance_status, c.facts->'intendedJurisdictions' AS targets,
+                   k.current_revision_id AS kg_revision, k.export_blocked AS kg_blocked,
+                   cr.is_frozen AS claims_frozen, vr.status AS verification_status,
+                   EXISTS (SELECT 1 FROM patent.drawing_revisions d WHERE d.matter_id = m.matter_id) AS has_drawings,
+                   fp.status AS package_status,
+                   GREATEST(m.updated_at, c.updated_at, k.updated_at, cr.updated_at, vr.updated_at, fp.updated_at) AS activity_at
+              FROM patent.matters m
+              LEFT JOIN patent.compliance_gates c ON c.matter_id = m.matter_id
+              LEFT JOIN patent.kg_export_state k ON k.matter_id = m.matter_id
+              LEFT JOIN LATERAL (
+                SELECT revision_id, is_frozen, updated_at FROM patent.claim_revisions
+                 WHERE matter_id = m.matter_id ORDER BY revision_number DESC LIMIT 1
+              ) cr ON true
+              LEFT JOIN LATERAL (
+                SELECT status, updated_at FROM patent.verification_runs
+                 WHERE matter_id = m.matter_id AND claim_revision_id = cr.revision_id
+                 ORDER BY created_at DESC LIMIT 1
+              ) vr ON true
+              LEFT JOIN LATERAL (
+                SELECT status, updated_at FROM patent.filing_packages
+                 WHERE matter_id = m.matter_id AND status <> 'superseded'
+                 ORDER BY created_at DESC LIMIT 1
+              ) fp ON true
+             ORDER BY activity_at DESC, m.matter_id`);
+          return rows.rows.map((row) => {
+            const stage = row.compliance_status !== "cleared" ? "compliance"
+              : !row.kg_revision || row.kg_blocked ? "disclosure"
+              : !row.claims_frozen ? "claims"
+              : row.verification_status !== "passed" ? "draft"
+              : !row.has_drawings ? "drawings" : "packages";
+            return {
+              ...mapMatter(row), isSample: row.is_sample === true, currentStage: stage,
+              targets: Array.isArray(row.targets) ? row.targets : [],
+              packageStatus: row.package_status ?? null,
+              updatedAt: iso(row.activity_at),
+            };
+          });
         });
         return reply(matters, 200);
       } catch (error) {
@@ -666,14 +753,25 @@ export function makeTenancyOperations(pool: Pool, readIdentity: ReadIdentity, op
       const body = asBody(input);
       if (!isNonEmptyText(body.filename, 255)) return failure(422, "Provide a filename.");
       const filename = body.filename.trim();
-      if (typeof body.contentSha256 !== "string" || !/^[0-9a-f]{64}$/.test(body.contentSha256)) {
+      const sourceText = typeof body.contentText === "string" ? body.contentText : typeof body.text === "string" ? body.text : null;
+      const content = sourceText === null ? null : Buffer.from(sourceText, "utf8");
+      if (sourceText !== null && (!sourceText.trim() || content!.byteLength > 1024 * 1024)) {
+        return failure(422, "Provide non-empty disclosure text of at most 1 MiB.");
+      }
+      const claimedHash = body.contentSha256;
+      const actualHash = content ? createHash("sha256").update(content).digest("hex") : claimedHash;
+      if (typeof actualHash !== "string" || !/^[0-9a-f]{64}$/.test(actualHash)) {
         return failure(422, "Provide a lowercase SHA-256 content hash.");
       }
-      const contentSha256 = body.contentSha256;
-      if (!Number.isInteger(body.byteSize) || (body.byteSize as number) <= 0) {
+      const contentSha256 = actualHash;
+      const actualByteSize = content ? content.byteLength : body.byteSize;
+      if (!Number.isInteger(actualByteSize) || (actualByteSize as number) <= 0) {
         return failure(422, "Provide a positive byte size.");
       }
-      const byteSize = body.byteSize as number;
+      const byteSize = actualByteSize as number;
+      if (content && ((claimedHash !== undefined && claimedHash !== contentSha256) || (body.byteSize !== undefined && body.byteSize !== byteSize))) {
+        return failure(422, "The supplied content hash or byte size does not match the disclosure text.");
+      }
       const at = now();
       try {
         return await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
@@ -725,6 +823,16 @@ export function makeTenancyOperations(pool: Pool, readIdentity: ReadIdentity, op
              RETURNING upload_id, filename, content_sha256, byte_size, created_at`,
             [uploadId, context.tenantId, matterId, context.userId, filename, contentSha256, byteSize, at.toISOString()],
           );
+          if (content) {
+            await storeUploadText(client, {
+              tenantId: context.tenantId,
+              matterId,
+              uploadId,
+              content,
+              createdAt: at,
+              keyCustody: options.keyCustody,
+            });
+          }
           await recordAudit(client, {
             tenantId: context.tenantId,
             matterId,

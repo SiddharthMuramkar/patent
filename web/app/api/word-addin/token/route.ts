@@ -36,5 +36,5 @@ export async function POST(request: NextRequest) {
     } catch {
       return jsonError(503, "WORD_ADDIN_TOKEN_UNCONFIGURED", "Word Add-in token signing is not configured.");
     }
-  });
+  }, { allowWordAddinBearer: false });
 }

@@ -28,7 +28,7 @@ export default async function MatterDraftPage({
   return (
     <MatterShell
       matterId={matter.matterId}
-      matterTitle={matter.title}
+      matterTitle={matter.title} isSample={matter.isSample}
       active="draft"
       user={session.user}
       runtime={getRuntimeStatus()}

@@ -40,8 +40,32 @@ export function WordAddinStage({ matterId }: { matterId: string }) {
       setNotice({ tone: "error", text: json.error || "Could not mint Word Add-in bearer token." });
       return;
     }
-    setTokenInfo({ token: json.token, expiresInSeconds: json.expiresInSeconds ?? 900 });
+    const mintedToken = typeof json.accessToken === "string" ? json.accessToken : (typeof json.token === "string" ? json.token : "");
+    const ttl = Number(json.expiresIn ?? json.expiresInSeconds ?? 900);
+    if (!mintedToken) {
+      setNotice({ tone: "error", text: "Token endpoint returned an empty token." });
+      return;
+    }
+    setTokenInfo({ token: mintedToken, expiresInSeconds: ttl });
     setNotice({ tone: "ok", text: "Minted short-lived (15-min) memory-only Word Add-in bearer token." });
+  }
+
+  async function issueWorkingCopy() {
+    setBusy(true);
+    setNotice(null);
+    const res = await fetch(`/api/word-addin/matters/${matterId}/working-copies`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fromStudioDraft: true }),
+    });
+    const json = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setNotice({ tone: "error", text: json.message || json.error || "Could not issue Word working copy." });
+      return;
+    }
+    setNotice({ tone: "ok", text: "Issued anchored word_review.docx working copy from the Studio draft." });
+    await load();
   }
 
   return (
@@ -104,11 +128,23 @@ export function WordAddinStage({ matterId }: { matterId: string }) {
         </Card>
       </div>
 
-      <Card title={`Working Copies (${data?.workingCopies.length ?? 0}) & Active Sessions (${data?.sessions.length ?? 0})`}>
+      <Card
+        title={`Working Copies (${data?.workingCopies.length ?? 0}) & Active Sessions (${data?.sessions.length ?? 0})`}
+        action={
+          <button type="button" className="ps-btn ps-btn-sm ps-btn-primary" disabled={busy} onClick={issueWorkingCopy}>
+            Issue Working Copy from Studio Draft
+          </button>
+        }
+      >
         {(data?.workingCopies.length ?? 0) === 0 ? (
           <EmptyState
             title="No Word working copies issued yet"
-            description="Generate a Stage 4 draft or launch the hosted Word taskpane preview to issue anchored word_review.docx working copies."
+            description="Issue an anchored word_review.docx working copy directly from your Stage 4 grounded Studio draft."
+            action={
+              <button type="button" className="ps-btn ps-btn-primary" disabled={busy} onClick={issueWorkingCopy}>
+                Issue Working Copy from Studio Draft
+              </button>
+            }
           />
         ) : (
           <div className="ps-stack-sm">

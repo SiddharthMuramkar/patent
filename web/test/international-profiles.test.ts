@@ -666,23 +666,18 @@ test("international profiles DB engine: verification gating, variants, PCT packa
         reverificationRef: "full-l1-l2-reverify-2026-01-15",
       },
     }));
-    assert.equal(scopeVariant.status, 201);
-    const scopeBody = await json(scopeVariant);
-    assert.equal(scopeBody.variantKind, "scope_changing");
-    assert.equal(scopeBody.approvalRequired, false);
-    assert.match(scopeBody.newClaimRevisionId, /^[0-9a-f-]{36}$/);
-    const revisionRows = await withRuntimeRole(web, {
-      tenantId: firmContext.tenantId, userId: firmOwner.id, now: clock,
-    }, async (client) => (await client.query(
-      "SELECT claim_revision_id, human_refrozen_by, reverification_status, reverification_ref FROM patent.profile_claim_revisions WHERE claim_revision_id = $1",
-      [scopeBody.newClaimRevisionId],
-    )).rows);
-    assert.deepEqual(revisionRows, [{
-      claim_revision_id: scopeBody.newClaimRevisionId,
-      human_refrozen_by: firmOwner.id,
-      reverification_status: "passed",
-      reverification_ref: "full-l1-l2-reverify-2026-01-15",
-    }]);
+    // A caller-provided string claiming reverification is not evidence of a passed run.
+    assert.equal(scopeVariant.status, 409);
+    assert.equal((await json(scopeVariant)).code, "scope_changing_variant_requires_new_claim_revision");
+    const randomRun = await asUser(firmOwner, () => ops.createClaimVariant(firmMatterId, {
+      profileKey: PROFILE_KEYS.epo, profileVersion: PROFILE_VERSION, sourceClaims, variantClaims: scopeClaims,
+      sourceIrSha256: sha256("ir-variant-source"), sourceClaimRevisionId: "claimrev-1",
+      claimRevision: {
+        humanRefreezeConfirmed: true, reverificationStatus: "passed",
+        reverificationRef: "00000000-0000-4000-8000-000000000000",
+      },
+    }));
+    assert.equal(randomRun.status, 409);
     // Immutable variants: UPDATE/DELETE are rejected even for the schema owner.
     await assert.rejects(adminDb.query("UPDATE patent.profile_claim_variants SET variant_kind = 'scope_changing' WHERE variant_id = $1", [variant.variantId]));
     await assert.rejects(adminDb.query("DELETE FROM patent.profile_claim_variants WHERE variant_id = $1", [variant.variantId]));

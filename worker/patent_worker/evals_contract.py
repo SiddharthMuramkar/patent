@@ -1224,7 +1224,7 @@ def _execute_t0_scenario(fixture: EvalFixture, capture: InMemorySpanCapture) -> 
 
 def build_gateway_request(fixture: EvalFixture, *, gateway_url: str = GATEWAY_URL, repeat_index: int = 0) -> httpx.Request:
     body = {
-        "model": fixture.input.get("model", "gpt-6.1-sol"),
+        "model": fixture.input.get("model", "openai/gpt-4.1-mini"),
         "temperature": 0,
         "stream": False,
         "messages": [

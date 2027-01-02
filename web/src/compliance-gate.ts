@@ -310,7 +310,7 @@ function unique<T>(values: T[]): T[] {
 function unsupportedJurisdiction(value: unknown): string | null {
   const text = nonEmpty(value);
   if (!text) return null;
-  return (SUPPORTED_LOCUS_JURISDICTIONS as readonly string[]).includes(text.toUpperCase()) ? null : text;
+  return (SUPPORTED_LOCUS_JURISDICTIONS as readonly string[]).includes(normalizeJurisdiction(text) ?? "") ? null : text;
 }
 
 function normalizeJurisdiction(value: unknown): string | null {
@@ -644,7 +644,7 @@ function evaluateFflSequences(
         for (const record of matching) {
           const recordEarliest = parseDate(record.earliestClearAt) ?? computed;
           const attested = parseDate(record.attestedAt);
-          if (attested && attested.getTime() >= recordEarliest.getTime() && nonEmpty(record.evidenceReference)) {
+          if (attested && attested.getTime() >= recordEarliest.getTime() && attested.getTime() <= now.getTime() && nonEmpty(record.evidenceReference)) {
             if (!clearedAt || attested.getTime() < clearedAt.getTime()) clearedAt = attested;
           }
         }
@@ -1329,6 +1329,9 @@ export function makeComplianceGateOperations(
           if (!filedAt) return failure(422, "Provide a valid FFL filing/event time.");
           const attestedAt = body.attestedAt === undefined ? at : parseDate(body.attestedAt);
           if (!attestedAt) return failure(422, "Provide a valid FFL attestation time.");
+          if (filedAt.getTime() > at.getTime() || attestedAt.getTime() > at.getTime()) {
+            return failure(422, "FFL filing and attestation times cannot be in the future.");
+          }
           if (attestedAt.getTime() < filedAt.getTime()) {
             return failure(422, "FFL attestation time cannot precede the filing/event time.");
           }

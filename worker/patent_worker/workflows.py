@@ -35,6 +35,7 @@ from . import (
     packages,
     profiles,
     slot_drafting as sd,
+    upload_crypto,
     verification as ver,
 )
 
@@ -58,13 +59,16 @@ def _checkpoint_cipher() -> dur.AESGCMCheckpointCipher:
     if raw_hex:
         try:
             key = bytes.fromhex(raw_hex)
-            if len(key) == 32:
-                return dur.AESGCMCheckpointCipher(key, key_version=1)
+            if len(key) != 32:
+                raise ValueError("checkpoint_key_wrong_length")
+            return dur.AESGCMCheckpointCipher(key, key_version=1)
         except ValueError as exc:
             raise dur.CheckpointCipherError("checkpoint_key_hex_invalid") from exc
     is_prod = (
         os.environ.get("NODE_ENV", "").lower() == "production"
         or os.environ.get("VERCEL_ENV", "").lower() == "production"
+        or os.environ.get("RENDER", "").lower() == "true"
+        or os.environ.get("PATENT_ENV", "").lower() == "production"
     )
     if is_prod:
         raise dur.CheckpointCipherError("checkpoint_key_required_in_production")
@@ -82,6 +86,16 @@ def _query(conn: Any, sql_text: str, params: tuple[Any, ...] = ()) -> list[dict[
 def _one(conn: Any, sql_text: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
     rows = _query(conn, sql_text, params)
     return rows[0] if rows else None
+
+
+def _workflow_llm_config(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> llm_adapters.LlmRuntimeConfig:
+    # Runtime selection is server-owned. Pin provider/model before work so replay can
+    # never silently switch from a previously selected live provider to synthetic.
+    current = llm_adapters.resolve_llm_config(tier=str(payload.get("tier") or "lean"))
+    pinned = ctx.run_step("pin_llm_runtime", current.to_metadata)
+    if pinned != current.to_metadata():
+        raise RuntimeError("llm_runtime_changed_since_workflow_started")
+    return current
 
 
 def _latest_kg(conn: Any, tenant_id: str, matter_id: str, now: datetime) -> tuple[str | None, kgmod.DisclosureKG | None]:
@@ -115,8 +129,9 @@ def _latest_claims(
                 conn,
                 """SELECT revision_id, revision_number, claim_tree, content_hash, status, is_frozen
                      FROM patent.claim_revisions
-                    WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s""",
-                (tenant_id, matter_id, claim_revision_id),
+                    WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s
+                      AND (NOT %s OR (is_frozen AND status = 'frozen'))""",
+                (tenant_id, matter_id, claim_revision_id, require_frozen),
             )
         if require_frozen:
             return _one(
@@ -177,44 +192,35 @@ def _matter_title(conn: Any, tenant_id: str, matter_id: str, now: datetime) -> s
     return str((row or {}).get("title") or "Patent Specification Draft")
 
 
-def _matter_drawings_registry(conn: Any, tenant_id: str, matter_id: str, now: datetime) -> list[dict[str, Any]]:
+def _latest_drawing(conn: Any, tenant_id: str, matter_id: str, now: datetime) -> dict[str, Any] | None:
     with dur._tenant_transaction(conn, tenant_id, "worker", now):
-        rows = _query(
-            conn,
-            """SELECT revision_id, sheet_number, template, drawing_ir
-                 FROM patent.drawing_revisions
-                WHERE tenant_id = %s AND matter_id = %s
-                ORDER BY revision_number DESC, sheet_number ASC
-                LIMIT 8""",
-            (tenant_id, matter_id),
-        )
-    registry: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for index, row in enumerate(rows, 1):
-        fig_id = f"FIG{index}"
-        if fig_id in seen_ids:
-            continue
-        seen_ids.add(fig_id)
-        ir = row.get("drawing_ir") if isinstance(row.get("drawing_ir"), dict) else {}
-        sheets = ir.get("sheets") if isinstance(ir.get("sheets"), list) else []
-        first_sheet = sheets[0] if sheets and isinstance(sheets[0], dict) else {}
-        desc = str(first_sheet.get("caption") or first_sheet.get("title") or row.get("template") or "Architectural system diagram")
-        registry.append({
-            "id": fig_id,
-            "label": f"FIG. {index}",
-            "description": desc[:240],
-        })
+        return _one(conn, """SELECT revision_id, profile, template, drawing_ir, pdfa, pdf_sha256, sheet_count
+            FROM patent.drawing_revisions WHERE tenant_id = %s AND matter_id = %s
+            ORDER BY revision_number DESC LIMIT 1""", (tenant_id, matter_id))
+
+
+def _drawing_registry(row: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not row:
+        return []
+    ir = row.get("drawing_ir") or {}
+    sheets = ir.get("sheets") if isinstance(ir.get("sheets"), list) else []
+    registry = []
+    for index in range(1, int(row["sheet_count"]) + 1):
+        sheet = sheets[index - 1] if index <= len(sheets) else {}
+        desc = str(sheet.get("caption") or sheet.get("title") or row.get("template") or "Technical diagram")
+        registry.append({"id": f"FIG{index}", "label": str(sheet.get("figureLabel") or f"FIG. {index}"), "description": desc[:240]})
     return registry
+
+
+def _matter_drawings_registry(conn: Any, tenant_id: str, matter_id: str, now: datetime) -> list[dict[str, Any]]:
+    return _drawing_registry(_latest_drawing(conn, tenant_id, matter_id, now))
 
 
 def _workflow_disclosure_extract(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> dict[str, Any]:
     tenant_id = ctx.command.tenant_id
     matter_id = ctx.command.matter_id
     actor = str(payload.get("actorUserId") or "worker")
-    cfg = llm_adapters.resolve_llm_config(
-        explicit_provider=payload.get("provider"),
-        tier=str(payload.get("tier") or "lean"),
-    )
+    cfg = _workflow_llm_config(ctx, payload)
 
     def _run() -> dict[str, Any]:
         parent_rev_id, existing_kg = _latest_kg(ctx.conn, tenant_id, matter_id, ctx.now)
@@ -227,20 +233,26 @@ def _workflow_disclosure_extract(ctx: dur.WorkflowContext, payload: dict[str, An
         with dur._tenant_transaction(ctx.conn, tenant_id, "worker", ctx.now):
             rows = _query(
                 ctx.conn,
-                """SELECT b.upload_id, b.extracted_text, u.filename
+                """SELECT b.upload_id, b.ciphertext, b.nonce, b.auth_tag, b.key_version,
+                          b.encryption_scheme, b.extracted_text, u.filename,
+                          s.share_neon, s.status AS share_status
                      FROM patent.matter_upload_blobs b
                      JOIN patent.matter_uploads u ON u.upload_id = b.upload_id
+                     LEFT JOIN patent.matter_dek_shares s
+                       ON s.tenant_id = b.tenant_id AND s.matter_id = b.matter_id AND s.key_version = b.key_version
                     WHERE b.tenant_id = %s AND b.matter_id = %s
-                      AND b.extracted_text IS NOT NULL AND length(btrim(b.extracted_text)) > 0
+                      AND b.extraction_status = 'extracted'
                     ORDER BY b.created_at ASC""",
                 (tenant_id, matter_id),
             )
         for row in rows:
-            texts.append({
-                "uploadId": str(row["upload_id"]),
-                "filename": str(row["filename"]),
-                "contentText": str(row["extracted_text"]),
-            })
+            extracted = upload_crypto.read_extracted_text(row, tenant_id, matter_id, synthetic=cfg.synthetic_demo)
+            if extracted.strip():
+                texts.append({
+                    "uploadId": str(row["upload_id"]),
+                    "filename": str(row["filename"]),
+                    "contentText": extracted,
+                })
 
         if not texts and existing_kg is None:
             return {
@@ -291,10 +303,7 @@ def _workflow_claim_generate(ctx: dur.WorkflowContext, payload: dict[str, Any]) 
     matter_id = ctx.command.matter_id
     actor = str(payload.get("actorUserId") or "worker")
     jurisdictions = payload.get("jurisdictions") or list(ct.DEFAULT_JURISDICTIONS)
-    cfg = llm_adapters.resolve_llm_config(
-        explicit_provider=payload.get("provider"),
-        tier=str(payload.get("tier") or "lean"),
-    )
+    cfg = _workflow_llm_config(ctx, payload)
 
     def _run() -> dict[str, Any]:
         _, kg_model = _latest_kg(ctx.conn, tenant_id, matter_id, ctx.now)
@@ -346,10 +355,7 @@ def _workflow_draft_spec(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> d
     tenant_id = ctx.command.tenant_id
     matter_id = ctx.command.matter_id
     actor = str(payload.get("actorUserId") or "worker")
-    cfg = llm_adapters.resolve_llm_config(
-        explicit_provider=payload.get("provider"),
-        tier=str(payload.get("tier") or "lean"),
-    )
+    cfg = _workflow_llm_config(ctx, payload)
 
     def _run() -> dict[str, Any]:
         _, kg_model = _latest_kg(ctx.conn, tenant_id, matter_id, ctx.now)
@@ -358,15 +364,10 @@ def _workflow_draft_spec(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> d
         claim_rev = _latest_claims(
             ctx.conn, tenant_id, matter_id, ctx.now,
             claim_revision_id=payload.get("claimRevisionId"),
-            require_frozen=bool(payload.get("requireFrozen", True)),
+            require_frozen=True,
         )
         if claim_rev is None:
-            # Fallback to latest draft only if explicitly allowed (default requires frozen claims).
-            if payload.get("requireFrozen", True):
-                return {"status": "blocked", "code": "frozen_claims_required", "matterId": matter_id, "llm": cfg.to_metadata()}
-            claim_rev = _latest_claims(ctx.conn, tenant_id, matter_id, ctx.now)
-        if claim_rev is None:
-            return {"status": "blocked", "code": "claims_missing", "matterId": matter_id, "llm": cfg.to_metadata()}
+            return {"status": "blocked", "code": "frozen_claims_required", "matterId": matter_id, "llm": cfg.to_metadata()}
 
         drawings = _matter_drawings_registry(ctx.conn, tenant_id, matter_id, ctx.now)
         adapter = llm_adapters.create_slot_adapter(
@@ -385,6 +386,9 @@ def _workflow_draft_spec(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> d
         assembly = drafted["assembly"]
         # Attach explicit engine metadata so UI transparently badges Synthetic Demo vs Live ZDR.
         assembly["engineMetadata"] = cfg.to_metadata()
+        assembly["contentHash"] = hashlib.sha256(sd.canonical_json({
+            key: value for key, value in assembly.items() if key != "contentHash"
+        }).encode("utf-8")).hexdigest()
         persisted = sd.persist_spec_revision(
             ctx.conn,
             tenant_id=tenant_id,
@@ -439,16 +443,16 @@ def _workflow_verify_spec(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> 
     tenant_id = ctx.command.tenant_id
     matter_id = ctx.command.matter_id
     actor = str(payload.get("actorUserId") or "worker")
-    cfg = llm_adapters.resolve_llm_config(
-        explicit_provider=payload.get("provider"),
-        tier=str(payload.get("tier") or "lean"),
-    )
+    cfg = _workflow_llm_config(ctx, payload)
 
     def _run() -> dict[str, Any]:
         _, kg_model = _latest_kg(ctx.conn, tenant_id, matter_id, ctx.now)
         spec_rev = _latest_spec(ctx.conn, tenant_id, matter_id, ctx.now, spec_revision_id=payload.get("specRevisionId"))
         if kg_model is None or spec_rev is None:
             return {"status": "blocked", "code": "spec_or_kg_missing", "matterId": matter_id, "llm": cfg.to_metadata()}
+        existing_engine = spec_rev["assembly"].get("engineMetadata") or {}
+        if existing_engine and existing_engine.get("provider") != cfg.provider:
+            return {"status": "blocked", "code": "spec_engine_changed", "matterId": matter_id, "llm": cfg.to_metadata()}
         claim_rev = _latest_claims(ctx.conn, tenant_id, matter_id, ctx.now, claim_revision_id=str(spec_rev["claim_revision_id"]))
         if claim_rev is None:
             return {"status": "blocked", "code": "claims_missing", "matterId": matter_id, "llm": cfg.to_metadata()}
@@ -460,12 +464,13 @@ def _workflow_verify_spec(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> 
             revision_id=ctx.command.revision_id,
         )
         title = _matter_title(ctx.conn, tenant_id, matter_id, ctx.now)
+        assembly = {**spec_rev["assembly"], "contentHash": spec_rev["content_hash"]}
         loop_res = ver.run_verification_loop(
             tenant_id=tenant_id,
             matter_id=matter_id,
             claims=claim_rev["claim_tree"],
             kg=kg_model,
-            assembly=spec_rev["assembly"],
+            assembly=assembly,
             drafter_family=cfg.drafter_family,
             judges=judges,
             title=title,
@@ -585,38 +590,72 @@ def _workflow_render_package(ctx: dur.WorkflowContext, payload: dict[str, Any]) 
         return {"status": "failed", "code": "invalid_filing_kind", "matterId": matter_id}
 
     def _run() -> dict[str, Any]:
-        spec_rev = _latest_spec(ctx.conn, tenant_id, matter_id, ctx.now, spec_revision_id=payload.get("specRevisionId"))
+        spec_rev = _latest_spec(ctx.conn, tenant_id, matter_id, ctx.now)
         if spec_rev is None:
             return {"status": "blocked", "code": "spec_missing", "matterId": matter_id}
-        claim_rev = _latest_claims(ctx.conn, tenant_id, matter_id, ctx.now, claim_revision_id=str(spec_rev["claim_revision_id"]))
-        if claim_rev is None:
-            return {"status": "blocked", "code": "claims_missing", "matterId": matter_id}
+        if payload.get("specRevisionId") and str(payload["specRevisionId"]) != str(spec_rev["spec_revision_id"]):
+            return {"status": "blocked", "code": "stale_spec_revision", "matterId": matter_id}
+        claim_rev = _latest_claims(ctx.conn, tenant_id, matter_id, ctx.now, require_frozen=True)
+        if claim_rev is None or str(claim_rev["revision_id"]) != str(spec_rev["claim_revision_id"]):
+            return {"status": "blocked", "code": "frozen_claims_required", "matterId": matter_id}
         title = _matter_title(ctx.conn, tenant_id, matter_id, ctx.now)
-        drawings = _matter_drawings_registry(ctx.conn, tenant_id, matter_id, ctx.now)
+        drawing = _latest_drawing(ctx.conn, tenant_id, matter_id, ctx.now)
+        drawings = _drawing_registry(drawing)
         with dur._tenant_transaction(ctx.conn, tenant_id, "worker", ctx.now):
             gate_row = _one(
                 ctx.conn,
-                "SELECT status, facts, last_evaluation FROM patent.compliance_gates WHERE tenant_id = %s AND matter_id = %s",
+                "SELECT status, facts, last_evaluation, last_evaluated_at FROM patent.compliance_gates WHERE tenant_id = %s AND matter_id = %s",
                 (tenant_id, matter_id),
+            )
+            latest_verification = _one(
+                ctx.conn,
+                """SELECT v.status, r.spec_hash FROM patent.verification_runs v
+                     LEFT JOIN patent.verification_rounds r ON r.run_id = v.run_id AND r.round_no = v.current_round
+                    WHERE v.tenant_id = %s AND v.matter_id = %s AND v.spec_revision_id = %s
+                    ORDER BY v.created_at DESC, v.updated_at DESC, v.run_id DESC LIMIT 1""",
+                (tenant_id, matter_id, str(spec_rev["spec_revision_id"])),
             )
             ids_rows = _query(
                 ctx.conn,
                 "SELECT publication_number, title FROM patent.ids_references WHERE tenant_id = %s AND matter_id = %s ORDER BY promoted_at ASC LIMIT 50",
                 (tenant_id, matter_id),
             )
-        facts = (gate_row or {}).get("facts") or {}
-        gate_cleared = bool(gate_row and gate_row.get("status") == "cleared")
-        gate_snapshot = payload.get("gateSnapshot") or {
-            "cleared": gate_cleared,
-            "gates": {"ffl": "cleared" if gate_cleared else "pending"},
-            "blockedReasons": [] if gate_cleared else ["compliance_gate_not_cleared"],
+        evaluation = (gate_row or {}).get("last_evaluation") or {}
+        if not gate_row or gate_row.get("status") != "cleared" or evaluation.get("blocked") is not False:
+            return {"status": "blocked", "code": "compliance_gate_not_cleared", "matterId": matter_id}
+        if (not latest_verification or latest_verification.get("status") != "passed"
+                or latest_verification.get("spec_hash") != spec_rev["content_hash"]):
+            return {"status": "blocked", "code": "spec_verification_required", "matterId": matter_id}
+        facts = gate_row.get("facts") or {}
+        evaluated_at = gate_row.get("last_evaluated_at")
+        if not isinstance(evaluated_at, datetime):
+            return {"status": "blocked", "code": "compliance_evaluation_missing", "matterId": matter_id}
+        gate_snapshot = {
+            "cleared": True, "gates": {"ffl": "cleared"}, "blockedReasons": [],
+            "sourceSpecRevisionId": str(spec_rev["spec_revision_id"]),
+            "sourceSpecHash": spec_rev["content_hash"],
+            "sourceClaimRevisionId": str(claim_rev["revision_id"]),
+            "sourceComplianceEvaluatedAt": evaluated_at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         }
         jurisdiction = packages.JURISDICTION_BY_KIND[filing_kind]
-        entity_snapshot = payload.get("entitySnapshot") or {
+        entity_snapshot = {
             "jurisdiction": jurisdiction,
             "entityType": "others" if jurisdiction == "IN" else "large",
             "proofStatus": "unverified",
         }
+        stored_entity = (evaluation.get("entityStatus") or {}).get("india" if jurisdiction == "IN" else "us") or {}
+        valid_until = stored_entity.get("validUntil")
+        if stored_entity.get("verified") is True and isinstance(valid_until, str):
+            try:
+                expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+                if expiry > datetime.now(timezone.utc):
+                    entity_snapshot.update({
+                        "entityType": stored_entity["status"],
+                        "proofStatus": "verified",
+                        "proofExpiresAt": valid_until,
+                    })
+            except (ValueError, TypeError, KeyError):
+                pass
         applicants = facts.get("applicants") if isinstance(facts.get("applicants"), list) else []
         inventors = facts.get("inventors") if isinstance(facts.get("inventors"), list) else []
         first_applicant = applicants[0] if applicants and isinstance(applicants[0], dict) else {}
@@ -644,13 +683,25 @@ def _workflow_render_package(ctx: dur.WorkflowContext, payload: dict[str, Any]) 
             ],
             now=ctx.now,
         )
-        built = packages.build_package(
-            ir,
-            filing_kind=filing_kind,  # type: ignore[arg-type]
-            gate_snapshot=gate_snapshot,
-            entity_snapshot=entity_snapshot,
-            now=ctx.now,
-        )
+        drawings_pdf = None
+        if drawing:
+            expected_profile = "INDIA" if jurisdiction == "IN" else "US"
+            if drawing["profile"] != expected_profile:
+                return {"status": "blocked", "code": "drawing_profile_mismatch", "matterId": matter_id}
+            drawings_pdf = bytes(drawing["pdfa"])
+            if hashlib.sha256(drawings_pdf).hexdigest() != drawing["pdf_sha256"]:
+                return {"status": "blocked", "code": "drawing_digest_mismatch", "matterId": matter_id}
+        try:
+            built = packages.build_package(
+                ir,
+                filing_kind=filing_kind,  # type: ignore[arg-type]
+                gate_snapshot=gate_snapshot,
+                entity_snapshot=entity_snapshot,
+                now=ctx.now,
+                drawings_pdf=drawings_pdf,
+            )
+        except packages.PackageBlocked as exc:
+            return {"status": "blocked", "code": exc.code, "matterId": matter_id}
         package_id = packages.store_package(
             ctx.conn,
             built,
@@ -768,7 +819,7 @@ def _workflow_profile_package(ctx: dur.WorkflowContext, payload: dict[str, Any])
                     if text:
                         paragraphs.append(text)
         if not paragraphs:
-            paragraphs = ["International profile review artifact prepared from frozen matter records."]
+            return {"status": "blocked", "code": "spec_missing", "matterId": matter_id}
         docx_bytes = profiles.render_docx(
             title,
             paragraphs,
@@ -778,6 +829,9 @@ def _workflow_profile_package(ctx: dur.WorkflowContext, payload: dict[str, Any])
         filename = f"{profile_key.lower()}_review_package.docx"
         digest = hashlib.sha256(docx_bytes).hexdigest()
         with dur._tenant_transaction(ctx.conn, tenant_id, "worker", ctx.now):
+            parent = _one(ctx.conn, "SELECT package_id FROM patent.profile_packages WHERE tenant_id=%s AND matter_id=%s AND package_id=%s", (tenant_id, matter_id, package_id))
+            if not parent:
+                return {"status": "blocked", "code": "profile_package_missing", "matterId": matter_id}
             row = _one(
                 ctx.conn,
                 """INSERT INTO patent.profile_package_artifacts
@@ -802,6 +856,29 @@ def _workflow_profile_package(ctx: dur.WorkflowContext, payload: dict[str, Any])
     return ctx.run_step("render_profile_artifact", _run)
 
 
+_WORD_PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b|\[INSERT\b", re.IGNORECASE)
+_WORD_NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+
+
+def _active_word_blocks(spec: Any) -> list[dict[str, Any]]:
+    if not isinstance(spec, dict):
+        return []
+    blocks = spec.get("blocks")
+    if not isinstance(blocks, list):
+        return []
+    return [b for b in blocks if isinstance(b, dict) and not b.get("tombstone")]
+
+
+def _word_block_text(block: dict[str, Any]) -> str:
+    kind = str(block.get("kind") or "")
+    if kind == "table":
+        rows = block.get("rows")
+        if not isinstance(rows, list):
+            return ""
+        return " ".join(str(cell) for row in rows if isinstance(row, list) for cell in row)
+    return str(block.get("text") or "")
+
+
 def _workflow_word_addin_sync(ctx: dur.WorkflowContext, payload: dict[str, Any]) -> dict[str, Any]:
     tenant_id = ctx.command.tenant_id
     matter_id = ctx.command.matter_id
@@ -809,19 +886,208 @@ def _workflow_word_addin_sync(ctx: dur.WorkflowContext, payload: dict[str, Any])
 
     def _run() -> dict[str, Any]:
         with dur._tenant_transaction(ctx.conn, tenant_id, "worker", ctx.now):
-            ctx.conn.execute(
-                """UPDATE patent.word_addin_revisions
-                      SET verification_status = 'verified'
-                    WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s""",
-                (tenant_id, matter_id, revision_id),
+            anchor_rows = _query(
+                ctx.conn,
+                """SELECT anchor_tag, status
+                     FROM patent.word_addin_anchors
+                    WHERE tenant_id = %s AND matter_id = %s AND status = 'active'""",
+                (tenant_id, matter_id),
             )
-            ctx.conn.execute(
-                """UPDATE patent.word_addin_verification_queue
-                      SET status = 'completed'
-                    WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s AND status IN ('queued', 'running')""",
-                (tenant_id, matter_id, revision_id),
+            active_anchors = {str(r["anchor_tag"]) for r in anchor_rows}
+
+            kg_row = _one(
+                ctx.conn,
+                """SELECT document FROM patent.kg_revisions
+                    WHERE tenant_id = %s AND matter_id = %s
+                    ORDER BY created_seq DESC, created_at DESC LIMIT 1""",
+                (tenant_id, matter_id),
             )
-        return {"status": "verified", "matterId": matter_id, "wordRevisionId": revision_id}
+            kg_numbers: set[str] = set()
+            has_kg = False
+            if kg_row and isinstance(kg_row.get("document"), dict):
+                kg_doc = kgmod.kg_from_document(kg_row["document"])
+                has_kg = len(kg_doc.nodes) > 0
+                for node in kg_doc.nodes:
+                    kg_numbers.update(_WORD_NUMBER_RE.findall(f"{node.label} {getattr(node, 'quote', '')}"))
+
+            def _verify_one(rev_id: str) -> dict[str, Any]:
+                findings_to_add: list[dict[str, str]] = []
+                rev = _one(
+                    ctx.conn,
+                    """SELECT revision_id, parent_revision_id, edit_mode, spec, ir_hash, verification_status
+                         FROM patent.word_addin_revisions
+                        WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s""",
+                    (tenant_id, matter_id, rev_id),
+                )
+                if not rev:
+                    ctx.conn.execute(
+                        """UPDATE patent.word_addin_verification_queue
+                              SET status = 'completed'
+                            WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s AND status IN ('queued', 'claimed')""",
+                        (tenant_id, matter_id, rev_id),
+                    )
+                    return {
+                        "status": "blocked",
+                        "code": "word_revision_not_found",
+                        "matterId": matter_id,
+                        "wordRevisionId": rev_id,
+                        "findingsCount": 0,
+                    }
+
+                parent_spec: dict[str, Any] | None = None
+                if rev.get("parent_revision_id"):
+                    parent_row = _one(
+                        ctx.conn,
+                        """SELECT spec FROM patent.word_addin_revisions
+                            WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s""",
+                        (tenant_id, matter_id, str(rev["parent_revision_id"])),
+                    )
+                    if parent_row and isinstance(parent_row.get("spec"), dict):
+                        parent_spec = parent_row["spec"]
+
+                blocks = _active_word_blocks(rev.get("spec"))
+                parent_blocks = _active_word_blocks(parent_spec) if parent_spec else []
+                parent_by_id = {str(b.get("id")): b for b in parent_blocks if b.get("id")}
+                parent_numbers: set[str] = set()
+                for pb in parent_blocks:
+                    parent_numbers.update(_WORD_NUMBER_RE.findall(_word_block_text(pb)))
+
+                seen_ids: set[str] = set()
+                for block in blocks:
+                    anchor_tag = str(block.get("id") or "")
+                    kind = str(block.get("kind") or "")
+                    if not anchor_tag:
+                        continue
+                    if anchor_tag in seen_ids:
+                        findings_to_add.append({
+                            "anchor_tag": anchor_tag,
+                            "rule_id": "word.anchor_integrity",
+                            "severity": "blocking",
+                            "message": f"Duplicate anchor tag {anchor_tag} found in revision.",
+                        })
+                    seen_ids.add(anchor_tag)
+                    if active_anchors and anchor_tag not in active_anchors:
+                        findings_to_add.append({
+                            "anchor_tag": anchor_tag,
+                            "rule_id": "word.anchor_integrity",
+                            "severity": "blocking",
+                            "message": f"Anchor tag {anchor_tag} is not registered as active for this matter.",
+                        })
+                    text = _word_block_text(block).strip()
+                    if kind not in ("image", "drawing_anchor") and not text:
+                        findings_to_add.append({
+                            "anchor_tag": anchor_tag,
+                            "rule_id": "word.anchor_empty_content",
+                            "severity": "blocking",
+                            "message": f"Block {anchor_tag} contains empty content.",
+                        })
+                        continue
+                    if _WORD_PLACEHOLDER_RE.search(text):
+                        findings_to_add.append({
+                            "anchor_tag": anchor_tag,
+                            "rule_id": "word.placeholder_text",
+                            "severity": "blocking",
+                            "message": f"Block {anchor_tag} contains unresolved placeholder text.",
+                        })
+                    if str(rev.get("edit_mode") or "") == "phase2" and kind in ("claim", "claim_element"):
+                        parent_block = parent_by_id.get(anchor_tag)
+                        if parent_block is None or _word_block_text(parent_block).strip() != text:
+                            findings_to_add.append({
+                                "anchor_tag": anchor_tag,
+                                "rule_id": "word.claim_freeze_drift",
+                                "severity": "blocking",
+                                "message": f"Frozen claim block {anchor_tag} cannot be altered in Phase 2 review mode.",
+                            })
+                    if has_kg and kind == "description_paragraph":
+                        parent_block = parent_by_id.get(anchor_tag)
+                        if parent_block is None or _word_block_text(parent_block).strip() != text:
+                            block_nums = set(_WORD_NUMBER_RE.findall(text))
+                            novel_nums = sorted(block_nums - parent_numbers - kg_numbers)
+                            if novel_nums:
+                                findings_to_add.append({
+                                    "anchor_tag": anchor_tag,
+                                    "rule_id": "word.numeric_grounding_review",
+                                    "severity": "warning",
+                                    "message": f"Verify new numeric values ({', '.join(novel_nums[:5])}) against grounded KG sources.",
+                                })
+
+                # Deduplicate inserts so retried workflow steps remain idempotent.
+                inserted = 0
+                for item in findings_to_add:
+                    existing = _one(
+                        ctx.conn,
+                        """SELECT finding_id FROM patent.word_addin_findings
+                            WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s
+                              AND anchor_tag = %s AND rule_id = %s
+                            LIMIT 1""",
+                        (tenant_id, matter_id, rev_id, item["anchor_tag"], item["rule_id"]),
+                    )
+                    if existing:
+                        continue
+                    ctx.conn.execute(
+                        """INSERT INTO patent.word_addin_findings
+                             (finding_id, tenant_id, matter_id, revision_id, anchor_tag, rule_id,
+                              severity, message, status, waiver_action_id, created_at, updated_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'open', NULL, %s, %s)""",
+                        (
+                            str(uuid4()), tenant_id, matter_id, rev_id,
+                            item["anchor_tag"], item["rule_id"], item["severity"], item["message"],
+                            ctx.now.isoformat(), ctx.now.isoformat(),
+                        ),
+                    )
+                    inserted += 1
+
+                has_blocking = any(item["severity"] == "blocking" for item in findings_to_add)
+                new_status = "blocked" if has_blocking else "passed"
+                ctx.conn.execute(
+                    """UPDATE patent.word_addin_revisions
+                          SET verification_status = %s
+                        WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s
+                          AND verification_status IN ('queued', 'blocked', 'passed')""",
+                    (new_status, tenant_id, matter_id, rev_id),
+                )
+                ctx.conn.execute(
+                    """UPDATE patent.word_addin_verification_queue
+                          SET status = 'completed'
+                        WHERE tenant_id = %s AND matter_id = %s AND revision_id = %s
+                          AND status IN ('queued', 'claimed')""",
+                    (tenant_id, matter_id, rev_id),
+                )
+                return {
+                    "status": new_status,
+                    "code": "word_revision_blocked" if has_blocking else "word_revision_verified",
+                    "matterId": matter_id,
+                    "wordRevisionId": rev_id,
+                    "findingsCount": len(findings_to_add),
+                    "insertedFindings": inserted,
+                }
+
+            primary_result = _verify_one(revision_id)
+            processed_ids: set[str] = {revision_id}
+            drained = 0
+            while True:
+                queued_rows = _query(
+                    ctx.conn,
+                    """SELECT revision_id
+                         FROM patent.word_addin_verification_queue
+                        WHERE tenant_id = %s AND matter_id = %s AND status = 'queued'
+                        ORDER BY created_at ASC, job_id ASC""",
+                    (tenant_id, matter_id),
+                )
+                pending_ids = [
+                    str(r["revision_id"]) for r in queued_rows
+                    if str(r["revision_id"]) not in processed_ids
+                ]
+                if not pending_ids:
+                    break
+                for pending_id in pending_ids:
+                    processed_ids.add(pending_id)
+                    _verify_one(pending_id)
+                    drained += 1
+
+            if drained > 0:
+                primary_result["drainedQueuedRevisions"] = drained
+            return primary_result
 
     return ctx.run_step("verify_word_addin_revision", _run)
 

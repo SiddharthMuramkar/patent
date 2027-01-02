@@ -686,7 +686,7 @@ export function nextInterviewQuestions(
   if (!Number.isInteger(budget) || budget < 1) throw new DisclosureKGError("budget_invalid");
   const open = new Set(options.openGapKeys ?? []);
   return evaluateChecklist(kgInput, options)
-    .filter((item) => item.status === "missing" && !open.has(item.key))
+    .filter((item) => item.blocking && !open.has(item.key))
     .slice(0, budget)
     .map((item) => ({
       questionKey: item.key, checklistKey: item.key, text: item.question,
@@ -1064,7 +1064,19 @@ export function makeDisclosureOperations(pool: Pool, readIdentity: ReadIdentity,
             [auth.tenantId, matterId],
           );
           const gaps = await currentGaps(client, auth.tenantId, matterId);
+          const session = await client.query<Record<string, unknown>>(
+            `SELECT session_id, status, turn, pending_questions, pending_cards
+               FROM patent.kg_interview_sessions
+              WHERE tenant_id = $1 AND matter_id = $2
+              ORDER BY updated_at DESC, created_at DESC LIMIT 1`,
+            [auth.tenantId, matterId],
+          );
+          const current = session.rows[0];
           return jsonReply({
+            interview: current ? {
+              sessionId: current.session_id, status: current.status, turn: current.turn,
+              questions: current.pending_questions, cards: current.pending_cards,
+            } : null,
             revisionId: latest?.revisionId ?? null,
             revisionHash: latest?.revisionHash ?? null,
             document: latest?.document ?? null,
@@ -1311,6 +1323,24 @@ export function makeDisclosureOperations(pool: Pool, readIdentity: ReadIdentity,
             }
           }
           const answers = Array.isArray(body.answers) ? body.answers : [];
+          const compoundFields: Record<string, Array<{ key: string; type: NodeType }>> = {
+            problem_field: [{ key: "problem", type: "PROBLEM" }, { key: "field", type: "FIELD" }],
+            sequence: [{ key: "firstStep", type: "STEP" }, { key: "nextStep", type: "STEP" }],
+            architecture_data_flow: [{ key: "component", type: "COMPONENT" }, { key: "dataFlow", type: "DATA_FLOW" }],
+          };
+          for (const rawAnswer of answers) {
+            if (!isRecordValue(rawAnswer) || !checklist.some((item) => item.key === rawAnswer.checklistKey)) {
+              return failure(422, "Select a valid interview question.");
+            }
+            const parts = rawAnswer.parts;
+            if (parts !== undefined) {
+              const fields = compoundFields[String(rawAnswer.checklistKey)];
+              if (!fields || !isRecordValue(parts) || !fields.every(({ key }) =>
+                typeof parts[key] === "string" && String(parts[key]).trim().length > 0)) {
+                return failure(422, "Complete both fields for this interview question.");
+              }
+            }
+          }
           for (const rawAnswer of answers) {
             if (!isRecordValue(rawAnswer)) continue;
             const checklistKey = typeof rawAnswer.checklistKey === "string" ? rawAnswer.checklistKey.trim() : "";
@@ -1349,6 +1379,42 @@ export function makeDisclosureOperations(pool: Pool, readIdentity: ReadIdentity,
                 });
               }
             } else {
+              if (isRecordValue(rawAnswer.parts)) {
+                const fields = compoundFields[checklistKey]!;
+                const parts = rawAnswer.parts;
+                const sourceText = fields.map(({ key }) => String(parts[key]).trim()).join("\n");
+                const sourceId = nextId("SRC", kg.sources.map((source) => source.sourceId));
+                const source = makeTextSource(sourceId, sourceText, { kind: "inventor_answer", checklistKey });
+                const nodeIds: string[] = [];
+                let start = 0;
+                for (const { key, type } of fields) {
+                  const text = String(parts[key]).trim();
+                  const added = addNode(kg, {
+                    type, label: text.slice(0, 80), description: text,
+                    provenance: "INVENTOR_ATTESTED", source,
+                    anchor: { kind: "text", sourceId, start, end: start + text.length },
+                    tags: ["interview_answer"],
+                  });
+                  kg = added.kg;
+                  nodeIds.push(added.node.id);
+                  start += text.length + 1;
+                  audits.push({
+                    eventType: "kg_node_attested", subjectId: added.node.id,
+                    actorUserId: auth.userId, details: { checklistKey, nodeType: type },
+                    createdAt: at.toISOString(),
+                  });
+                }
+                if (checklistKey === "sequence") {
+                  const added = addEdge(kg, {
+                    type: "PRECEDES", fromNodeId: nodeIds[0], toNodeId: nodeIds[1],
+                    provenance: "INVENTOR_ATTESTED", source,
+                    anchor: { kind: "text", sourceId, start: 0, end: sourceText.length },
+                  });
+                  kg = added.kg;
+                }
+                changed = true;
+                continue;
+              }
               const text = typeof rawAnswer.text === "string" ? rawAnswer.text.trim() : "";
               if (!text) return failure(422, "Provide answer text or an explicit I don't know.");
               const sourceId = nextId("SRC", kg.sources.map((source) => source.sourceId));

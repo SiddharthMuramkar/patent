@@ -62,11 +62,62 @@ export async function GET(request: NextRequest, context: { params: Promise<{ mat
 
 export async function POST(request: NextRequest, context: { params: Promise<{ matterId: string }> }) {
   const { matterId } = await context.params;
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  const action = typeof body?.action === "string" ? body.action : "";
 
   return withWorkosRequest(request, getWorkosConfig(), async (readIdentity) => {
-    const ops = makeDocketingOperations(getWebDatabasePool(), readIdentity);
+    const identity = await readIdentity();
+    if (!identity) return jsonError(401, "UNAUTHENTICATED", "Sign in to continue.");
+    if (!requireVerifiedIdentity(identity)) return jsonError(403, "EMAIL_NOT_VERIFIED", "Verify your email to continue.");
+    if (!isUuid(matterId)) return jsonError(404, "MATTER_NOT_FOUND", "Matter not found.");
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const action = typeof body?.action === "string" ? body.action : "";
+
+    const pool = getWebDatabasePool();
+    const now = new Date();
+    const ctx = await provisionContext(pool, identity, now);
+    const scopeError = await withTenantContext(pool, { tenantId: ctx.tenantId, userId: ctx.userId, now }, async (client) => {
+      const m = await client.query("SELECT matter_id FROM patent.matters WHERE matter_id = $1", [matterId]);
+      if (!m.rows[0]) return jsonError(404, "MATTER_NOT_FOUND", "Matter not found.");
+      if (["record_event", "create_reminder", "compute_annuities"].includes(action)) {
+        const appId = String(body?.applicationId ?? "");
+        if (!isUuid(appId)) return jsonError(422, "APPLICATION_ID_REQUIRED", "Provide a valid applicationId.");
+        const owned = await client.query(
+          "SELECT 1 FROM patent.applications WHERE application_id = $1 AND matter_id = $2",
+          [appId, matterId],
+        );
+        if (!owned.rows[0]) return jsonError(404, "APPLICATION_NOT_FOUND", "Application not found in this matter.");
+      }
+      if (["confirm_event", "correct_event"].includes(action)) {
+        const eventId = String(body?.eventId ?? "");
+        if (!isUuid(eventId)) return jsonError(422, "EVENT_ID_REQUIRED", "Provide a valid eventId.");
+        const owned = await client.query(
+          "SELECT 1 FROM patent.docket_events WHERE event_id = $1 AND matter_id = $2",
+          [eventId, matterId],
+        );
+        if (!owned.rows[0]) return jsonError(404, "EVENT_NOT_FOUND", "Event not found in this matter.");
+      }
+      if (["satisfy_deadline", "not_applicable", "extend_deadline", "override_deadline", "accept_later_deadline", "declare_missed"].includes(action)) {
+        const dlId = String(body?.deadlineInstanceId ?? "");
+        if (!isUuid(dlId)) return jsonError(422, "DEADLINE_ID_REQUIRED", "Provide a valid deadlineInstanceId.");
+        const owned = await client.query(
+          "SELECT 1 FROM patent.deadline_instances WHERE deadline_instance_id = $1 AND matter_id = $2",
+          [dlId, matterId],
+        );
+        if (!owned.rows[0]) return jsonError(404, "DEADLINE_NOT_FOUND", "Deadline not found in this matter.");
+      }
+      if (["record_late_evidence", "resolve_incident"].includes(action)) {
+        const incId = String(body?.incidentId ?? "");
+        if (!isUuid(incId)) return jsonError(422, "INCIDENT_ID_REQUIRED", "Provide a valid incidentId.");
+        const owned = await client.query(
+          "SELECT 1 FROM patent.missed_deadline_incidents WHERE incident_id = $1 AND matter_id = $2",
+          [incId, matterId],
+        );
+        if (!owned.rows[0]) return jsonError(404, "INCIDENT_NOT_FOUND", "Incident not found in this matter.");
+      }
+      return null;
+    });
+    if (scopeError) return scopeError;
+
+    const ops = makeDocketingOperations(pool, readIdentity);
     switch (action) {
       case "create_family":
         return ops.createFamily(matterId, body);

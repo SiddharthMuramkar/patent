@@ -20,7 +20,7 @@ export default async function MatterProfilesPage({ params }: { params: Promise<{
   const matter = await loadAuthenticatedMatter(session.user, matterId);
   if (!matter) notFound();
   return (
-    <MatterShell matterId={matter.matterId} matterTitle={matter.title} active="profiles" user={session.user} runtime={getRuntimeStatus()}>
+    <MatterShell matterId={matter.matterId} matterTitle={matter.title} isSample={matter.isSample} active="profiles" user={session.user} runtime={getRuntimeStatus()}>
       <ProfilesStage matterId={matter.matterId} />
     </MatterShell>
   );

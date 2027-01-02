@@ -34,7 +34,11 @@ export async function GET(request: NextRequest) {
     const pool = getWebDatabasePool();
     const now = new Date();
     const ctx = await provisionContext(pool, identity, now);
-    const rows = await withTenantContext(pool, { tenantId: ctx.tenantId, userId: ctx.userId, now }, async (client) => {
+    const result = await withTenantContext(pool, { tenantId: ctx.tenantId, userId: ctx.userId, now }, async (client) => {
+      if (matterId) {
+        const m = await client.query("SELECT matter_id FROM patent.matters WHERE matter_id = $1", [matterId]);
+        if (!m.rows[0]) return { notFound: true as const, rows: [] as Array<Record<string, unknown>> };
+      }
       const res = matterId
         ? await client.query<Record<string, unknown>>(
             `SELECT d.deadline_instance_id, d.rule_key, d.office, d.due_date, d.status, d.citation, a.application_number
@@ -55,8 +59,12 @@ export async function GET(request: NextRequest) {
               LIMIT 500`,
             [ctx.tenantId],
           );
-      return res.rows;
+      return { notFound: false as const, rows: res.rows };
     });
+    if (result.notFound) {
+      return jsonError(404, "MATTER_NOT_FOUND", "Matter not found.");
+    }
+    const rows = result.rows;
 
     const dtstamp = now.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
     const lines = [

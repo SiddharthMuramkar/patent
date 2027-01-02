@@ -1,5 +1,6 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { ReadIdentity } from "./access";
+import { isPlatformOperatorEmail } from "./api-guard";
 import {
   complianceDocumentKeys,
   evaluateComplianceBootstrap,
@@ -108,7 +109,12 @@ export async function verifyUsAuditedZdrCatalog(options: {
   };
   let response: Response;
   try {
-    response = await options.fetchFn(`${baseUrl}/models`, { method: "GET", headers });
+    response = await options.fetchFn(`${baseUrl}/models`, {
+      method: "GET",
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(8_000),
+    });
   } catch {
     throw new ZdrVerificationError("zdr_catalog_fetch_failed");
   }
@@ -278,7 +284,7 @@ export function validateStructuredEvalSummary(
   return reasons;
 }
 
-async function evaluateGateData(pool: Pool, now: Date): Promise<Record<string, unknown>> {
+export async function evaluateGateData(pool: Pool | PoolClient, now: Date): Promise<Record<string, unknown>> {
   const reasons: string[] = [];
 
   const complianceRows = (await pool.query<ComplianceRow>(
@@ -483,6 +489,7 @@ async function evaluateGateData(pool: Pool, now: Date): Promise<Record<string, u
 export type ReleaseGateOptions = {
   now?: () => Date;
   operatorPool?: Pool;
+  isOperatorEmail?: (email: string) => boolean;
   fetchFn?: FetchLike;
   zdrBaseUrl?: string;
   catalogVersion?: string;
@@ -531,8 +538,9 @@ function isIsoDate(value: unknown): value is string {
 export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity, options: ReleaseGateOptions = {}) {
   const now = options.now ?? (() => new Date());
   const operatorPool = options.operatorPool ?? pool;
+  const isOperatorEmail = options.isOperatorEmail ?? isPlatformOperatorEmail;
 
-  async function actorContext() {
+  async function actorContext(requireOperator = false) {
     let identity;
     try {
       identity = await readIdentity();
@@ -543,6 +551,9 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     if (identity.emailVerified !== true) return { ok: false as const, response: failure(403, "Verify your email to continue.") };
     if (typeof identity.id !== "string" || identity.id.trim().length === 0) {
       return { ok: false as const, response: failure(403, "Verify your email to continue.") };
+    }
+    if (requireOperator && !isOperatorEmail(identity.email)) {
+      return { ok: false as const, response: failure(403, "Platform operator role is required for this action.") };
     }
     try {
       const context = await provisionContext(pool, { ...identity, id: identity.id }, now());
@@ -563,24 +574,39 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
       }
     },
 
-    async verifyZdrAndRecord(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+    async verifyZdrAndRecord(): Promise<Response> {
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
-      const body = asBody(input);
+      try {
+        const privileges = await operatorPool.query<{ allowed: boolean }>(
+          `SELECT has_function_privilege(
+             'patent.record_zdr_catalog_verification(text,text,text,timestamptz,timestamptz,jsonb)', 'EXECUTE'
+           ) AS allowed`,
+        );
+        if (!privileges.rows[0]?.allowed) return failure(403, "Platform operator role is required for this action.");
+      } catch (error) {
+        return sqlFailure(error, "web.release_gate_zdr_privilege_failed");
+      }
       const fetchFn = options.fetchFn ?? (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined);
       if (!fetchFn) return failure(503, "ZDR verification transport is unavailable.");
-      const baseUrl = typeof body.baseUrl === "string" && body.baseUrl.length > 0
-        ? body.baseUrl
-        : options.zdrBaseUrl ?? process.env.PATENT_ZDR_CATALOG_URL ?? zdrGatewayBaseUrlDefault;
-      if (!/^https?:\/\//.test(baseUrl)) return failure(422, "Provide a valid ZDR catalog URL.");
+      const configuredUrl = options.zdrBaseUrl ?? process.env.PATENT_ZDR_CATALOG_URL;
+      let baseUrl: URL;
+      try {
+        baseUrl = new URL(configuredUrl ?? "");
+        if (baseUrl.protocol !== "https:" || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) {
+          return failure(503, "ZDR catalog URL is not configured.");
+        }
+      } catch {
+        return failure(503, "ZDR catalog URL is not configured.");
+      }
       const at = now();
       let probe;
       try {
         probe = await verifyUsAuditedZdrCatalog({
           fetchFn,
-          baseUrl,
-          catalogVersion: typeof body.catalogVersion === "string" ? body.catalogVersion : options.catalogVersion ?? zdrCatalogVersion,
+          baseUrl: baseUrl.toString(),
+          catalogVersion: options.catalogVersion ?? zdrCatalogVersion,
           now: at,
           requestHeaders: options.requestHeaders,
         });
@@ -625,7 +651,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async setEnabled(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -673,7 +699,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async recordEvalResult(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -729,7 +755,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async registerFixture(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -762,7 +788,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async advanceFixture(fixtureId: string, input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -786,7 +812,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async recordSignoff(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -829,7 +855,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async recordEscapedDefect(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);

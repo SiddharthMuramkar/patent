@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import type { ReadIdentity } from "./access";
 import { isLocalDevAllowed, jsonError, jsonOk } from "./api-guard";
 import { makeCryptoOperations } from "./crypto";
+import { eligibleNodeIds, normalizeDisclosureKG } from "./disclosure-kg";
 import {
   failure,
   isNonEmptyText,
@@ -29,7 +30,8 @@ export type WorkflowPhase = (typeof ALLOWED_WORKFLOW_PHASES)[number];
 
 export type RuntimeStatus = {
   provider: "vercel_gateway" | "openrouter" | "synthetic";
-  engineMode: "vercel_gateway_zdr" | "openrouter_zdr" | "synthetic_demo";
+  engineMode: "vercel_gateway_zdr" | "openrouter_zdr" | "synthetic_demo" | "unavailable";
+  providerConfigured: boolean;
   syntheticDemo: boolean;
   localDev: boolean;
   workerRpcConfigured: boolean;
@@ -40,15 +42,15 @@ export function getRuntimeStatus(): RuntimeStatus {
   const explicit = (process.env.PATENT_LLM_PROVIDER ?? "").trim().toLowerCase();
   const hasGateway = Boolean(process.env.VERCEL_AI_GATEWAY_API_KEY?.trim());
   const hasOpenRouter = Boolean(process.env.PATENT_OPENROUTER_API_KEY?.trim());
-  let provider: RuntimeStatus["provider"] = "synthetic";
-  if (explicit === "vercel_gateway" && hasGateway) provider = "vercel_gateway";
-  else if (explicit === "openrouter" && hasOpenRouter) provider = "openrouter";
-  else if (explicit === "synthetic") provider = "synthetic";
-  else if (hasGateway) provider = "vercel_gateway";
-  else if (hasOpenRouter) provider = "openrouter";
-
-  const engineMode: RuntimeStatus["engineMode"] =
-    provider === "vercel_gateway"
+  const provider: RuntimeStatus["provider"] =
+    explicit === "vercel_gateway" || explicit === "openrouter" ? explicit : "synthetic";
+  const providerConfigured =
+    explicit === "vercel_gateway" ? hasGateway :
+    explicit === "openrouter" ? hasOpenRouter :
+    explicit === "" || explicit === "synthetic";
+  const engineMode: RuntimeStatus["engineMode"] = !providerConfigured
+    ? "unavailable"
+    : provider === "vercel_gateway"
       ? "vercel_gateway_zdr"
       : provider === "openrouter"
         ? "openrouter_zdr"
@@ -57,7 +59,8 @@ export function getRuntimeStatus(): RuntimeStatus {
   return {
     provider,
     engineMode,
-    syntheticDemo: provider === "synthetic",
+    syntheticDemo: providerConfigured && provider === "synthetic",
+    providerConfigured,
     localDev: isLocalDevAllowed(),
     workerRpcConfigured: Boolean(process.env.PATENT_WORKER_RPC_URL?.trim()),
     applicationVersion: process.env.PATENT_APPLICATION_VERSION?.trim() || "patent-worker-v1",
@@ -129,6 +132,11 @@ async function enqueueCommandInTx(
   now: Date,
 ): Promise<{ commandId: string; workflowId: string; status: string; deduplicated: boolean; phase: WorkflowPhase }> {
   const runtime = getRuntimeStatus();
+  const gate = await client.query<{ status: string }>(
+    "SELECT status FROM patent.compliance_gates WHERE matter_id = $1 AND tenant_id = $2",
+    [matterId, context.tenantId],
+  );
+  if (gate.rows[0]?.status !== "cleared") throw new Error("compliance_gate_not_cleared");
   const safePayload = {
     ...payload,
     actorUserId: context.userId, // Always bound to verified identity, never client-spoofable.
@@ -232,6 +240,13 @@ export function makeMatterWorkflowOperations(
         return await withTenantContext(pool, { tenantId: auth.context.tenantId, userId: auth.context.userId, now: at }, async (client) => {
           if (!(await assertMatterExists(client, matterId))) return failure(404, "Matter not found.");
 
+          if ((body.action === "cancel" || body.action === "requeue") && isUuid(body.commandId)) {
+            const command = await client.query(
+              "SELECT command_id FROM patent.workflow_commands WHERE command_id = $1 AND matter_id = $2",
+              [body.commandId, matterId],
+            );
+            if (!command.rowCount) return failure(404, "Workflow not found.");
+          }
           if (body.action === "cancel" && isUuid(body.commandId)) {
             const reason = isNonEmptyText(body.reason, 400) ? body.reason.trim() : "Cancelled by user";
             const res = await client.query<Record<string, unknown>>(
@@ -253,7 +268,16 @@ export function makeMatterWorkflowOperations(
           if (!(ALLOWED_WORKFLOW_PHASES as readonly string[]).includes(phase)) {
             return jsonError(422, "INVALID_WORKFLOW_PHASE", "Unsupported workflow phase.");
           }
-          const payload = isRecord(body.payload) ? body.payload : {};
+          const input = isRecord(body.payload) ? body.payload : {};
+          const payload: Record<string, unknown> = {};
+          // Internal rendering and sync operations have dedicated, validated entry points.
+          if (phase !== "disclosure_extract" && phase !== "claim_generate" &&
+              phase !== "draft_spec" && phase !== "verify_spec") {
+            return jsonError(422, "USE_STAGE_ENDPOINT", "Start this operation from its dedicated matter stage.");
+          }
+          if (input.tier === "lean" || input.tier === "heavy") payload.tier = input.tier;
+          if (phase === "draft_spec" && isUuid(input.claimRevisionId)) payload.claimRevisionId = input.claimRevisionId;
+          if (phase === "verify_spec" && isUuid(input.specRevisionId)) payload.specRevisionId = input.specRevisionId;
           const enqueued = await enqueueCommandInTx(
             client,
             auth.context,
@@ -275,6 +299,9 @@ export function makeMatterWorkflowOperations(
         });
       } catch (error) {
         const msg = error instanceof Error ? error.message : "";
+        if (msg === "compliance_gate_not_cleared") {
+          return jsonError(409, "COMPLIANCE_REQUIRED", "Complete the matter compliance declarations before continuing.");
+        }
         if (msg.includes("active_turn_exists")) {
           return jsonError(409, "ACTIVE_WORKFLOW_EXISTS", "A workflow is already queued or running for this stage.");
         }
@@ -309,12 +336,14 @@ export function makeMatterWorkflowOperations(
             [auth.context.tenantId, matterId],
           );
           const reportRes = await client.query<Record<string, unknown>>(
-            `SELECT report_id, run_id, stage, verdict, report, blocked, created_at
-               FROM patent.review_reports
-              WHERE tenant_id = $1 AND matter_id = $2
-              ORDER BY created_seq DESC, created_at DESC
+            `SELECT rr.report_id, rr.run_id, rr.stage, rr.verdict, rr.report, rr.blocked, rr.created_at
+               FROM patent.review_reports rr
+               JOIN patent.verification_runs vr ON vr.report_id = rr.report_id
+              WHERE rr.tenant_id = $1 AND rr.matter_id = $2
+                AND vr.spec_revision_id = $3
+              ORDER BY rr.created_seq DESC, rr.created_at DESC
               LIMIT 5`,
-            [auth.context.tenantId, matterId],
+            [auth.context.tenantId, matterId, specRes.rows[0]?.spec_revision_id ?? null],
           );
           const findingsRes = await client.query<Record<string, unknown>>(
             `SELECT run_id, signature_key, rule_id, target_id, code, status, first_seen_round, last_seen_round, resolved_round, waiver_id, updated_at
@@ -332,6 +361,20 @@ export function makeMatterWorkflowOperations(
               LIMIT 10`,
             [auth.context.tenantId, matterId],
           );
+          const targetRunId = (reportRes.rows[0]?.run_id ?? runsRes.rows[0]?.run_id ?? null) as string | null;
+          const latestRoundRes = targetRunId
+            ? await client.query<Record<string, unknown>>(
+                `SELECT round_no, l1_report, l2_report, judge_records, verdict, created_at
+                   FROM patent.verification_rounds
+                  WHERE tenant_id = $1 AND matter_id = $2 AND run_id = $3
+                  ORDER BY round_no DESC
+                  LIMIT 1`,
+                [auth.context.tenantId, matterId, targetRunId],
+              )
+            : { rows: [] as Array<Record<string, unknown>> };
+          const latestRound = latestRoundRes.rows[0] ?? null;
+          const l2Report = isRecord(latestRound?.l2_report) ? latestRound.l2_report : null;
+          const l2Axes = isRecord(l2Report?.axes) ? l2Report.axes : null;
           const waiversRes = await client.query<Record<string, unknown>>(
             `SELECT waiver_id, run_id, axis, tier, jurisdiction, mode, verified_practitioner, reason, actor_user_id, created_at
                FROM patent.verification_waivers
@@ -419,15 +462,46 @@ export function makeMatterWorkflowOperations(
               updatedAt: iso(s.updated_at),
             })),
             latestReport: latestReport
-              ? {
-                  reportId: latestReport.report_id,
-                  runId: latestReport.run_id,
-                  stage: latestReport.stage,
-                  verdict: latestReport.verdict,
-                  blocked: latestReport.blocked,
-                  report: latestReport.report,
-                  createdAt: iso(latestReport.created_at),
-                }
+              ? (() => {
+                  const baseReport = isRecord(latestReport.report) ? { ...latestReport.report } : {};
+                  if (l2Axes) {
+                    const rubrics: Record<string, unknown> = {};
+                    for (const [axisKey, rawAxis] of Object.entries(l2Axes)) {
+                      if (!isRecord(rawAxis)) continue;
+                      const band = typeof rawAxis.band === "string" ? rawAxis.band : "evaluated";
+                      const verdict =
+                        band === "pass"
+                          ? "pass"
+                          : band === "hard"
+                            ? "hard_block"
+                            : band === "soft"
+                              ? "soft_block"
+                              : band;
+                      rubrics[axisKey] = {
+                        axis: axisKey,
+                        score: typeof rawAxis.score === "number" ? rawAxis.score : null,
+                        judgeScores: Array.isArray(rawAxis.judgeScores) ? rawAxis.judgeScores : [],
+                        rationales: Array.isArray(rawAxis.rationales) ? rawAxis.rationales : [],
+                        band,
+                        verdict,
+                        requiresWaiverTier: rawAxis.requiresWaiverTier ?? null,
+                      };
+                    }
+                    baseReport.rubrics = rubrics;
+                  }
+                  if (l2Report && Array.isArray(l2Report.disagreements) && !Array.isArray(baseReport.disagreements)) {
+                    baseReport.disagreements = l2Report.disagreements;
+                  }
+                  return {
+                    reportId: latestReport.report_id,
+                    runId: latestReport.run_id,
+                    stage: latestReport.stage,
+                    verdict: latestReport.verdict,
+                    blocked: latestReport.blocked,
+                    report: baseReport,
+                    createdAt: iso(latestReport.created_at),
+                  };
+                })()
               : null,
             findings: findingsRes.rows.map((f) => ({
               runId: f.run_id,
@@ -527,6 +601,13 @@ export function makeMatterWorkflowOperations(
             const target = sections.find((s) => s.slotId === body.slotId);
             if (!target) return jsonError(404, "SLOT_NOT_FOUND", "Target specification slot not found.");
 
+            const kgResult = await client.query<{ document: unknown }>(
+              `SELECT document FROM patent.kg_revisions
+                WHERE tenant_id = $1 AND matter_id = $2 ORDER BY created_seq DESC LIMIT 1`,
+              [auth.context.tenantId, matterId],
+            );
+            if (!kgResult.rows[0]) return jsonError(409, "KG_REQUIRED", "Create a disclosure graph before editing the draft.");
+            const eligible = eligibleNodeIds(normalizeDisclosureKG(kgResult.rows[0].document));
             const normalizedParagraphs = paragraphsInput.map((raw, idx) => {
               const p = isRecord(raw) ? raw : {};
               const text = typeof p.text === "string" ? p.text.trim() : "";
@@ -534,7 +615,8 @@ export function makeMatterWorkflowOperations(
               const evidenceRefs = Array.isArray(p.evidenceRefs)
                 ? p.evidenceRefs.filter((r): r is string => typeof r === "string" && r.length > 0)
                 : [];
-              if (target.kind !== "drawings" && evidenceRefs.length === 0) {
+              if (evidenceRefs.some((ref) => !eligible.has(ref)) ||
+                  (target.kind !== "drawings" && evidenceRefs.length === 0)) {
                 throw new Error("missing_grounding");
               }
               return {
@@ -609,8 +691,13 @@ export function makeMatterWorkflowOperations(
               details: { slotId: body.slotId },
               createdAt: at,
             });
+            const verification = await enqueueCommandInTx(
+              client, auth.context, matterId, "verify_spec",
+              { specRevisionId: inserted.rows[0].spec_revision_id }, at,
+            );
             return jsonOk({
               specRevisionId: inserted.rows[0].spec_revision_id,
+              commandId: verification.commandId,
               contentHash,
               slotId: body.slotId,
               claimFreezePreserved: true,
@@ -645,6 +732,9 @@ export function makeMatterWorkflowOperations(
         });
       } catch (error) {
         const msg = error instanceof Error ? error.message : "";
+        if (msg === "compliance_gate_not_cleared") {
+          return jsonError(409, "COMPLIANCE_REQUIRED", "Complete the matter compliance declarations before continuing.");
+        }
         if (msg === "missing_grounding") {
           return jsonError(422, "MISSING_GROUNDING", "Every edited paragraph must link to at least one eligible KG node.");
         }
@@ -781,7 +871,10 @@ export function makeMatterWorkflowOperations(
           );
           return jsonOk({ ...enqueued, filingKind }, 201);
         });
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.message === "compliance_gate_not_cleared") {
+          return jsonError(409, "COMPLIANCE_REQUIRED", "Complete the matter compliance declarations before continuing.");
+        }
         return jsonError(503, "PACKAGE_ENQUEUE_FAILED", "Could not queue filing package generation.");
       }
     },
@@ -839,10 +932,10 @@ export function makeMatterWorkflowOperations(
           );
           const membersRes = await client.query<Record<string, unknown>>(
             `SELECT member_id, user_id, role, is_external_guest, created_at, revoked_at
-               FROM patent.matter_members
-              WHERE tenant_id = $1 AND matter_id = $2 AND revoked_at IS NULL
+               FROM patent.list_matter_members($1)
+              WHERE revoked_at IS NULL
               ORDER BY created_at ASC`,
-            [auth.context.tenantId, matterId],
+            [matterId],
           );
           return jsonOk({
             matterId,

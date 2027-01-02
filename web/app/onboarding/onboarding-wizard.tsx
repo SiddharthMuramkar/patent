@@ -27,15 +27,6 @@ type ProfilePayload = {
   clientAuthorityAttestations: Array<{ policy_version: string; created_at: string }>;
 };
 
-const SAMPLE_DISCLOSURE = [
-  "Invention Title: Tabletop Lunar Regolith Optical Sorter",
-  "Problem: Existing lunar simulant sorters rely on heavy centrifuges that cannot fit on benchtop test rigs and mix ilmenite grains with silicate fines.",
-  "Architecture: A striped inclined vibrating ramp feeds regolith particles onto a matte sorting tray bounded by a resilient felt stop along the lower tray edge.",
-  "Sensing & Actuation: A dual-band optical sensor positioned 40 mm above the tray measures reflectance contrast between ilmenite particles above 200 microns and basaltic fines, outputs an observable telemetry trace over a serial bus interface, and triggers a low-pressure pneumatic diverter valve within 12 milliseconds.",
-  "Control Loop: A closed-loop microcontroller regulates ramp vibration frequency between 35 Hz and 55 Hz based on hopper flow rate so particles form a monolayer prior to optical inspection.",
-  "Alternative Embodiments: An electrostatic deflector plate may substitute for the pneumatic valve in vacuum chambers; the felt stop may be replaced with a silicone bumper for wet mineral slurries.",
-].join("\n\n");
-
 export function OnboardingWizard({ userEmail }: { userEmail: string }) {
   const router = useRouter();
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -50,7 +41,6 @@ export function OnboardingWizard({ userEmail }: { userEmail: string }) {
   const [cbChecked, setCbChecked] = useState(false);
   const [caChecked, setCaChecked] = useState(false);
   const [matterTitle, setMatterTitle] = useState("");
-  const [seedSample, setSeedSample] = useState(true);
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -194,7 +184,7 @@ export function OnboardingWizard({ userEmail }: { userEmail: string }) {
       return;
     }
     try {
-      const res = await fetch("/api/tenancy/matters", {
+      const res = await fetch(useSample ? "/api/tenancy/matters/sample" : "/api/tenancy/matters", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ title }),
@@ -202,18 +192,6 @@ export function OnboardingWizard({ userEmail }: { userEmail: string }) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not create matter.");
       const matterId = data.matterId as string;
-
-      if (useSample || seedSample) {
-        await fetch(`/api/tenancy/matters/${matterId}/uploads`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            filename: "inventor-disclosure-notes.txt",
-            contentType: "text/plain",
-            contentText: SAMPLE_DISCLOSURE,
-          }),
-        });
-      }
 
       router.push(`/matters/${matterId}/compliance`);
     } catch (err) {
@@ -489,7 +467,7 @@ export function OnboardingWizard({ userEmail }: { userEmail: string }) {
         <div className="ps-grid-2">
           <Card
             title="Option A — Try Guided Sample Matter"
-            subtitle="Fastest way to see all 6 stages end-to-end in under 2 minutes."
+            subtitle="Practice all six stages on a fictional invention."
             tint
           >
             <p className="ps-small">
@@ -511,7 +489,7 @@ export function OnboardingWizard({ userEmail }: { userEmail: string }) {
 
           <Card
             title="Option B — Start Your Own Matter"
-            subtitle="Give your patent matter a working title and enter Stage 1 Compliance."
+            subtitle="Create an empty matter, ready for your own invention details."
           >
             <label className="ps-field">
               <span className="ps-label">Matter working title</span>
@@ -523,14 +501,6 @@ export function OnboardingWizard({ userEmail }: { userEmail: string }) {
                 onChange={(e) => setMatterTitle(e.target.value)}
                 maxLength={200}
               />
-            </label>
-            <label className="ps-check">
-              <input
-                type="checkbox"
-                checked={seedSample}
-                onChange={(e) => setSeedSample(e.target.checked)}
-              />
-              <span className="ps-small">Also attach a starter disclosure template note I can replace in Stage 2</span>
             </label>
             <div className="ps-row-between">
               <button type="button" className="ps-btn" onClick={() => setStep(2)}>

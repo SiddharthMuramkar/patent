@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Callout, Card, EmptyState, PageHeader, formatShortDate } from "../components/ui";
 import { Pilot } from "../pilot";
 
@@ -13,6 +13,10 @@ type MatterSummary = {
   ownerUserId: string;
   createdAt: string;
   updatedAt: string;
+  isSample: boolean;
+  currentStage: "compliance" | "disclosure" | "claims" | "draft" | "drawings" | "packages";
+  targets: string[];
+  packageStatus: string | null;
 };
 
 type ProfileSnapshot = {
@@ -21,12 +25,14 @@ type ProfileSnapshot = {
   policyAcceptances: Array<{ policy_key: string }>;
 };
 
-const SAMPLE_DISCLOSURE = [
-  "Invention Title: Tabletop Lunar Regolith Optical Sorter",
-  "Architecture: A striped inclined vibrating ramp feeds regolith particles onto a matte sorting tray bounded by a resilient felt stop along the lower tray edge.",
-  "Sensing & Actuation: A dual-band optical sensor mounted 40 mm above the tray measures reflectance contrast between ilmenite particles above 200 microns and basaltic fines, outputs an observable telemetry trace over a bus interface, and triggers a low-pressure pneumatic diverter valve within 12 ms.",
-  "Control Loop: A closed-loop microcontroller adjusts ramp vibration frequency between 35 Hz and 55 Hz based on hopper flow rate so particles form a monolayer prior to optical inspection.",
-].join("\n\n");
+const stageLabels = {
+  compliance: "1 · Filing declarations",
+  disclosure: "2 · Invention disclosure",
+  claims: "3 · Claims",
+  draft: "4 · Draft review",
+  drawings: "5 · Drawings",
+  packages: "6 · Filing package",
+} as const;
 
 export function WorkspaceDashboard({
   projectId,
@@ -48,8 +54,11 @@ export function WorkspaceDashboard({
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (modalOpen && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [modalOpen]);
   const [newTitle, setNewTitle] = useState("");
-  const [attachSample, setAttachSample] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,13 +70,10 @@ export function WorkspaceDashboard({
         fetch("/api/tenancy/matters"),
         fetch("/api/tenancy/profile"),
       ]);
-      if (mRes.ok) {
-        const list = (await mRes.json()) as MatterSummary[];
-        setMatters(Array.isArray(list) ? list : []);
-      }
-      if (pRes.ok) {
-        setProfile((await pRes.json()) as ProfileSnapshot);
-      }
+      if (!mRes.ok || !pRes.ok) throw new Error("workspace_unavailable");
+      const list = (await mRes.json()) as MatterSummary[];
+      setMatters(Array.isArray(list) ? list : []);
+      setProfile((await pRes.json()) as ProfileSnapshot);
     } catch {
       setError("Could not load matters. Check your connection and refresh.");
     } finally {
@@ -101,7 +107,7 @@ export function WorkspaceDashboard({
     setCreating(true);
     setError(null);
     try {
-      const res = await fetch("/api/tenancy/matters", {
+      const res = await fetch(withSample ? "/api/tenancy/matters/sample" : "/api/tenancy/matters", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ title: trimmed }),
@@ -109,18 +115,6 @@ export function WorkspaceDashboard({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not create matter.");
       const matterId = data.matterId as string;
-
-      if (withSample) {
-        await fetch(`/api/tenancy/matters/${matterId}/uploads`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            filename: "sample-inventor-disclosure.txt",
-            contentType: "text/plain",
-            contentText: SAMPLE_DISCLOSURE,
-          }),
-        });
-      }
 
       setModalOpen(false);
       setNewTitle("");
@@ -140,7 +134,7 @@ export function WorkspaceDashboard({
             Patent <em>matters.</em>
           </>
         }
-        lead="Every matter moves through six structured stages: Pre-Intake Compliance, Disclosure Knowledge Graph, Frozen Claims, Grounded Specification, Formal Drawings, and Dual-DOCX Filing Packages."
+        lead="Start a patent draft, or resume a matter from the last unfinished step."
         actions={
           <>
             <button
@@ -148,7 +142,8 @@ export function WorkspaceDashboard({
               className="ps-btn ps-btn-primary"
               onClick={() => {
                 setError(null);
-                setModalOpen(true);
+                if (needsOnboarding) router.push("/onboarding");
+                else setModalOpen(true);
               }}
             >
               + New Matter
@@ -172,7 +167,7 @@ export function WorkspaceDashboard({
 
       {error && (
         <Callout tone="error" title="Notice" role="alert">
-          {error}
+          {error} <button type="button" className="ps-btn ps-btn-sm" onClick={loadDashboard}>Retry loading</button>
         </Callout>
       )}
 
@@ -245,6 +240,8 @@ export function WorkspaceDashboard({
           >
             {loading ? (
               <p className="ps-muted">Loading your matters…</p>
+            ) : !profile ? (
+              <EmptyState title="Workspace unavailable" description="Your matters could not be loaded. Retry to continue." />
             ) : filtered.length === 0 ? (
               <EmptyState
                 title={matters.length === 0 ? "No patent matters yet" : "No matters match your filter"}
@@ -273,7 +270,7 @@ export function WorkspaceDashboard({
                       <button
                         type="button"
                         className="ps-btn"
-                        onClick={() => setModalOpen(true)}
+                        onClick={() => needsOnboarding ? router.push("/onboarding") : setModalOpen(true)}
                       >
                         + Custom Matter
                       </button>
@@ -294,24 +291,26 @@ export function WorkspaceDashboard({
                         <div>
                           <div className="ps-row" style={{ gap: "0.5rem" }}>
                             <Link
-                              href={`/matters/${m.matterId}/compliance`}
+                              href={`/matters/${m.matterId}/${m.currentStage ?? "compliance"}`}
                               style={{ fontWeight: 700, fontSize: "1.08rem", textDecoration: "none" }}
                             >
                               {m.title}
                             </Link>
-                            <span className="ps-chip">{m.matterId.slice(0, 8)}</span>
+                            {m.isSample && <Badge tone="demo">Practice sample</Badge>}
                           </div>
                           <p className="ps-muted ps-small">
                             Created {formatShortDate(m.createdAt)} · Updated {formatShortDate(m.updatedAt)}
                           </p>
                         </div>
                         <div className="ps-row">
-                          <Badge tone="zdr">6-Stage Studio</Badge>
+                          <Badge tone={m.currentStage === "compliance" ? "warn" : "info"}>{stageLabels[m.currentStage] ?? stageLabels.compliance}</Badge>
+                          {m.targets?.length > 0 && <span className="ps-small ps-muted">{m.targets.join(" · ")}</span>}
+                          {m.packageStatus && <Badge>{m.packageStatus.replaceAll("_", " ")}</Badge>}
                           <Link
-                            href={`/matters/${m.matterId}/compliance`}
+                            href={`/matters/${m.matterId}/${m.currentStage ?? "compliance"}`}
                             className="ps-btn ps-btn-sm ps-btn-primary"
                           >
-                            Open Studio →
+                            Resume matter →
                           </Link>
                         </div>
                       </div>
@@ -353,16 +352,18 @@ export function WorkspaceDashboard({
       )}
 
       {modalOpen && (
-        <div
-          className="ps-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
+        <dialog
+          ref={dialog}
+          className="ps-modal ps-native-dialog"
           aria-labelledby="new-matter-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !creating) setModalOpen(false);
+          onCancel={(e) => { e.preventDefault(); if (!creating) setModalOpen(false); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && e.target instanceof HTMLInputElement && !creating && newTitle.trim()) {
+              e.preventDefault();
+              void createMatter(newTitle, false);
+            }
           }}
         >
-          <div className="ps-modal">
             <div className="ps-card-header">
               <h2 id="new-matter-title" className="ps-h3">
                 Create a new patent matter
@@ -377,6 +378,7 @@ export function WorkspaceDashboard({
               </button>
             </div>
             <div className="ps-card-body">
+              {error && <Callout tone="error" role="alert">{error}</Callout>}
               <label className="ps-field">
                 <span className="ps-label">Working matter title</span>
                 <input
@@ -388,16 +390,6 @@ export function WorkspaceDashboard({
                   maxLength={200}
                   autoFocus
                 />
-              </label>
-              <label className="ps-check">
-                <input
-                  type="checkbox"
-                  checked={attachSample}
-                  onChange={(e) => setAttachSample(e.target.checked)}
-                />
-                <span className="ps-small">
-                  Pre-load a synthetic sample disclosure note so you can test KG extraction immediately in Stage 2
-                </span>
               </label>
               <div className="ps-row-between">
                 <button
@@ -412,14 +404,13 @@ export function WorkspaceDashboard({
                   type="button"
                   className="ps-btn ps-btn-primary"
                   disabled={creating || newTitle.trim().length === 0}
-                  onClick={() => createMatter(newTitle, attachSample)}
+                  onClick={() => createMatter(newTitle, false)}
                 >
                   {creating ? "Creating…" : "Create & Open Stage 1 →"}
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+        </dialog>
       )}
     </div>
   );

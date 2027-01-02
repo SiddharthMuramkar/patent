@@ -28,6 +28,7 @@ from psycopg.rows import dict_row
 from . import docket_sweep as docket_mod
 from . import llm_adapters
 from . import rpc_server
+from . import search_adapters
 from . import worker as legacy_worker
 from . import workflows
 
@@ -39,11 +40,15 @@ def is_local_dev_allowed() -> bool:
         os.environ.get("PATENT_ALLOW_LOCAL_DB") == "1"
         and os.environ.get("NODE_ENV", "").lower() != "production"
         and os.environ.get("VERCEL_ENV", "").lower() != "production"
+        and os.environ.get("RENDER", "").lower() != "true"
+        and os.environ.get("PATENT_ENV", "").lower() != "production"
     )
 
 
-def database_parameters(raw_url: str | None = None) -> dict[str, Any]:
-    dsn = raw_url if raw_url is not None else os.environ["PATENT_WORKER_DATABASE_URL"]
+def database_parameters(raw_url: str | None = None, *, search: bool = False) -> dict[str, Any]:
+    key = "PATENT_SEARCH_DATABASE_URL" if search else "PATENT_WORKER_DATABASE_URL"
+    roles = {"search_worker"} if search else {"patent_worker", "drafting_worker"}
+    dsn = raw_url if raw_url is not None else os.environ[key]
     url = urlsplit(dsn)
     host = url.hostname or ""
     dbname = unquote(url.path[1:]) if url.path.startswith("/") else ""
@@ -51,7 +56,7 @@ def database_parameters(raw_url: str | None = None) -> dict[str, Any]:
     if is_local_dev_allowed() and host in {"127.0.0.1", "localhost"}:
         if (
             url.scheme not in {"postgresql", "postgres"}
-            or url.username not in {"patent_worker", "drafting_worker"}
+            or url.username not in roles
             or not dbname
         ):
             raise ValueError("invalid_worker_database_config")
@@ -70,7 +75,7 @@ def database_parameters(raw_url: str | None = None) -> dict[str, Any]:
 
     if (
         url.scheme != "postgresql"
-        or url.username not in {"patent_worker", "drafting_worker"}
+        or url.username not in roles
         or not url.password
         or not host.endswith(".neon.tech")
         or "-pooler." not in host
@@ -142,6 +147,7 @@ def poll_queue(
     application_version: str = workflows.DEFAULT_APPLICATION_VERSION,
     worker_id: str = "patent-worker-1",
     once: bool = False,
+    search_parameters: dict[str, Any] | None = None,
 ) -> int:
     engine = (
         workflows.build_workflow_engine(application_version=application_version, worker_id=worker_id)
@@ -195,6 +201,11 @@ def poll_queue(
                     force_docket=once and mode == "docket",
                 )
                 first_cycle = False
+                if mode in ("all", "search") and search_parameters is not None:
+                    with psycopg.connect(**search_parameters, autocommit=True, prepare_threshold=None) as search_conn:
+                        if search_adapters.run_search_once(search_conn):
+                            summary["didWork"] = True
+                            claimed += 1
                 if summary["didWork"]:
                     claimed += summary["legacyClaimed"] + summary["workflowClaimed"] + (1 if summary["docketRan"] else 0)
                 else:
@@ -229,7 +240,7 @@ def poll_queue(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="patent_worker", description="Patent Studio unified worker")
-    parser.add_argument("--mode", choices=("all", "legacy", "workflows", "docket"), default=os.environ.get("PATENT_WORKER_MODE", "all"))
+    parser.add_argument("--mode", choices=("all", "legacy", "workflows", "docket", "search"), default=os.environ.get("PATENT_WORKER_MODE", "all"))
     parser.add_argument("--once", action="store_true", help="Run one cycle across selected queues and exit.")
     parser.add_argument("--poll-interval-ms", type=int, default=int(os.environ.get("PATENT_WORKER_POLL_MS", "500")))
     parser.add_argument("--max-idle-seconds", type=int, default=int(os.environ.get("PATENT_WORKER_IDLE_MAX_SECONDS", "30")))
@@ -245,6 +256,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         parameters = database_parameters()
+        search_parameters = None
+        if args.mode in ("all", "search") and os.environ.get("PATENT_SEARCH_DATABASE_URL"):
+            search_parameters = database_parameters(search=True)
+        if args.mode == "search" and search_parameters is None:
+            raise ValueError("search_database_configuration_missing")
     except (KeyError, ValueError):
         log.error("worker.database_configuration_invalid")
         return 2
@@ -264,6 +280,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             application_version=args.application_version,
             worker_id=args.worker_id,
             once=args.once,
+            search_parameters=search_parameters,
         )
     except KeyboardInterrupt:
         return 0

@@ -540,19 +540,11 @@ export function makeDrawingOperations(pool: Pool, readIdentity: ReadIdentity, op
         ? body.applicant.trim() : "SYNTHETIC APPLICANT";
       const at = now();
       try {
-        const created = await withTenantContext(
+        const prepared = await withTenantContext(
           pool,
           { tenantId: context.tenantId, userId: context.userId, now: at },
           async (client) => {
             await requireAuthorizedMember(client, context, matterId);
-            await client.query(
-              "SELECT pg_advisory_xact_lock(hashtext('patent.drawing_revisions'), hashtext($1))",
-              [`${context.tenantId}:${matterId}`],
-            );
-            await client.query(
-              "SELECT pg_advisory_xact_lock(hashtext('patent.drawing_refs'), hashtext($1))",
-              [`${context.tenantId}:${matterId}`],
-            );
             const revNumRow = await client.query<{ next: number }>(
               `SELECT COALESCE(MAX(revision_number), 0) + 1 AS next
                  FROM patent.drawing_revisions WHERE tenant_id = $1 AND matter_id = $2`,
@@ -655,35 +647,61 @@ export function makeDrawingOperations(pool: Pool, readIdentity: ReadIdentity, op
                 ...(Array.isArray(sheet.parts) ? { parts: sheet.parts } : {}),
               });
             }
-            const rendered = await renderer.buildTrackA({
-              profile,
-              title,
-              applicant,
-              sheets: sheetsForWorker,
-              references: usedBindings,
-              metadata: { matterId, revisionId, revisionNumber },
-              runPreflight: true,
-            });
-            if (rendered.ok !== true) {
-              const code = typeof rendered.code === "string" ? rendered.code : "DRAWING_FORMAT_VIOLATION";
-              throw new RequestError(
-                422, code,
-                typeof rendered.detail === "string" && rendered.detail
-                  ? rendered.detail
-                  : "Drawing validation failed; no auto-repair was applied.",
-                { violations: Array.isArray(rendered.violations) ? rendered.violations : [] },
-              );
-            }
-            const ir = rendered.ir;
-            const canonical = typeof rendered.canonicalIr === "string" ? rendered.canonicalIr : "";
-            const irSha = typeof rendered.irSha256 === "string" ? rendered.irSha256 : "";
-            const svg = typeof rendered.svg === "string" ? rendered.svg : "";
-            const svgSha = typeof rendered.svgSha256 === "string" ? rendered.svgSha256 : sha256(svg);
-            const pdfa = Buffer.from(String(rendered.pdfaBase64 ?? ""), "base64");
-            const pdfSha = typeof rendered.pdfSha256 === "string" ? rendered.pdfSha256 : sha256(pdfa);
-            if (!ir || !canonical || !/^[0-9a-f]{64}$/.test(irSha) || !svg ||
-                !/^[0-9a-f]{64}$/.test(svgSha) || pdfa.length === 0 || !/^[0-9a-f]{64}$/.test(pdfSha)) {
-              throw new RequestError(503, "DRAWING_RENDERER_FAILED", "The drawing renderer returned an invalid artifact.");
+            return { revisionNumber, revisionId, registryRows, usedBindings, newAllocations, sheetsForWorker };
+          },
+        );
+        const { revisionNumber, revisionId, registryRows, usedBindings, newAllocations, sheetsForWorker } = prepared;
+        const rendered = await renderer.buildTrackA({
+          profile,
+          title,
+          applicant,
+          sheets: sheetsForWorker,
+          references: usedBindings,
+          metadata: { matterId, revisionId, revisionNumber },
+          runPreflight: true,
+        });
+        if (rendered.ok !== true) {
+          const code = typeof rendered.code === "string" ? rendered.code : "DRAWING_FORMAT_VIOLATION";
+          throw new RequestError(
+            422, code,
+            typeof rendered.detail === "string" && rendered.detail
+              ? rendered.detail
+              : "Drawing validation failed; no auto-repair was applied.",
+            { violations: Array.isArray(rendered.violations) ? rendered.violations : [] },
+          );
+        }
+        const ir = rendered.ir;
+        const canonical = typeof rendered.canonicalIr === "string" ? rendered.canonicalIr : "";
+        const irSha = typeof rendered.irSha256 === "string" ? rendered.irSha256 : "";
+        const svg = typeof rendered.svg === "string" ? rendered.svg : "";
+        const svgSha = typeof rendered.svgSha256 === "string" ? rendered.svgSha256 : sha256(svg);
+        const pdfa = Buffer.from(String(rendered.pdfaBase64 ?? ""), "base64");
+        const pdfSha = typeof rendered.pdfSha256 === "string" ? rendered.pdfSha256 : sha256(pdfa);
+        if (!ir || !canonical || !/^[0-9a-f]{64}$/.test(irSha) || !svg ||
+            !/^[0-9a-f]{64}$/.test(svgSha) || pdfa.length === 0 || !/^[0-9a-f]{64}$/.test(pdfSha)) {
+          throw new RequestError(503, "DRAWING_RENDERER_FAILED", "The drawing renderer returned an invalid artifact.");
+        }
+        const created = await withTenantContext(
+          pool, { tenantId: context.tenantId, userId: context.userId, now: now() },
+          async (client) => {
+            await requireAuthorizedMember(client, context, matterId);
+            await client.query(
+              "SELECT pg_advisory_xact_lock(hashtext('patent.drawing_revisions'), hashtext($1))",
+              [`${context.tenantId}:${matterId}`],
+            );
+            await client.query(
+              "SELECT pg_advisory_xact_lock(hashtext('patent.drawing_refs'), hashtext($1))",
+              [`${context.tenantId}:${matterId}`],
+            );
+            const current = await client.query<{ next: number }>(
+              `SELECT COALESCE(MAX(revision_number), 0) + 1 AS next
+                 FROM patent.drawing_revisions WHERE tenant_id = $1 AND matter_id = $2`,
+              [context.tenantId, matterId],
+            );
+            const currentRegistry = await loadRegistry(client, matterId);
+            if (Number(current.rows[0]?.next ?? 1) !== revisionNumber ||
+                JSON.stringify(currentRegistry) !== JSON.stringify(registryRows)) {
+              throw new RequestError(409, "REFERENCE_NUMERAL_CONFLICT", "Another drawing changed the registry. Refresh and render again.");
             }
             const inserted = await client.query(
               `INSERT INTO patent.drawing_revisions
@@ -872,15 +890,47 @@ export function makeDrawingOperations(pool: Pool, readIdentity: ReadIdentity, op
               return drawingFailure(404, "MATTER_NOT_FOUND", "Matter not found.");
             }
           }
-          return Response.json(rows.map((row) => ({
-            refId: row.ref_id,
-            numeral: row.numeral,
-            kgNodeIds: row.kg_node_ids ?? [],
-            claimElementIds: row.claim_element_ids ?? [],
-            paragraphAnchors: row.paragraph_anchors ?? [],
-            figureIds: row.figure_ids ?? [],
-            boundRevisionId: row.bound_revision_id,
-          })), { status: 200, headers });
+          const revRows = await client.query<{ drawing_ir: unknown }>(
+            `SELECT drawing_ir FROM patent.drawing_revisions
+              WHERE matter_id = $1
+              ORDER BY revision_number ASC`,
+            [matterId],
+          );
+          const labelsByRef = new Map<string, string>();
+          const labelsByNumeral = new Map<number, string>();
+          for (const rev of revRows.rows) {
+            const ir = isRecord(rev.drawing_ir) ? rev.drawing_ir : null;
+            if (!ir) continue;
+            const sheets = Array.isArray(ir.sheets) ? ir.sheets : [ir];
+            for (const sheet of sheets) {
+              if (!isRecord(sheet)) continue;
+              const nodes = Array.isArray(sheet.nodes) ? sheet.nodes : [];
+              for (const node of nodes) {
+                if (!isRecord(node)) continue;
+                const rawLabel = typeof node.label === "string" ? node.label.trim() : "";
+                if (!rawLabel) continue;
+                const rid = typeof node.refId === "string" ? node.refId : (typeof node.ref_id === "string" ? node.ref_id : null);
+                if (rid) labelsByRef.set(rid, rawLabel);
+                if (typeof node.numeral === "number" && Number.isInteger(node.numeral)) {
+                  labelsByNumeral.set(node.numeral, rawLabel);
+                }
+              }
+            }
+          }
+          return Response.json(rows.map((row) => {
+            const resolvedLabel = labelsByRef.get(row.ref_id) ?? labelsByNumeral.get(row.numeral) ?? null;
+            return {
+              refId: row.ref_id,
+              numeral: row.numeral,
+              label: resolvedLabel,
+              canonicalLabel: resolvedLabel,
+              kgNodeIds: row.kg_node_ids ?? [],
+              claimElementIds: row.claim_element_ids ?? [],
+              paragraphAnchors: row.paragraph_anchors ?? [],
+              figureIds: row.figure_ids ?? [],
+              boundRevisionId: row.bound_revision_id,
+            };
+          }), { status: 200, headers });
         });
       } catch (error) {
         return requestFailure(error, "web.drawings_list_references_failed");
@@ -958,7 +1008,7 @@ export function makeDrawingOperations(pool: Pool, readIdentity: ReadIdentity, op
         illustratorUserId = body.illustratorUserId.trim();
       }
       try {
-        const result = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const prepared = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           await requireAuthorizedMember(client, context, matterId);
           const sourceRows = await client.query(
             `SELECT revision_id, drawing_ir, ir_sha256 FROM patent.drawing_revisions
@@ -969,16 +1019,34 @@ export function makeDrawingOperations(pool: Pool, readIdentity: ReadIdentity, op
           if (!source) throw new RequestError(404, "DRAWING_REVISION_NOT_FOUND", "Drawing revision not found.");
           const registryRows = await loadRegistry(client, matterId);
           const registry = registryRows.map(rowToBinding);
-          const handoffResult = await renderer.handoff({
-            ir: source.drawing_ir,
-            registry,
-            runPreflight: false,
-          });
-          if (handoffResult.ok !== true || !Array.isArray(handoffResult.handoffs)) {
-            throw new RequestError(
-              422, "DRAWING_FORMAT_VIOLATION", "Handoff template generation failed.",
-              { violations: Array.isArray(handoffResult.violations) ? handoffResult.violations : [] },
-            );
+          return { source, registry };
+        });
+        const { source, registry } = prepared;
+        const handoffResult = await renderer.handoff({
+          ir: source.drawing_ir,
+          registry,
+          runPreflight: false,
+        });
+        if (handoffResult.ok !== true || !Array.isArray(handoffResult.handoffs)) {
+          throw new RequestError(
+            422, "DRAWING_FORMAT_VIOLATION", "Handoff template generation failed.",
+            { violations: Array.isArray(handoffResult.violations) ? handoffResult.violations : [] },
+          );
+        }
+        const result = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: now() }, async (client) => {
+          await requireAuthorizedMember(client, context, matterId);
+          await client.query(
+            "SELECT pg_advisory_xact_lock(hashtext('patent.drawing_refs'), hashtext($1))",
+            [`${context.tenantId}:${matterId}`],
+          );
+          const currentRegistry = (await loadRegistry(client, matterId)).map(rowToBinding);
+          const currentSource = await client.query(
+            "SELECT ir_sha256 FROM patent.drawing_revisions WHERE revision_id = $1 AND matter_id = $2",
+            [revisionId, matterId],
+          );
+          if (currentSource.rows[0]?.ir_sha256 !== source.ir_sha256 ||
+              JSON.stringify(registry) !== JSON.stringify(currentRegistry)) {
+            throw new RequestError(409, "REFERENCE_NUMERAL_CONFLICT", "Drawing inputs changed. Refresh before generating a handoff.");
           }
           const created: JsonRecord[] = [];
           const grants: JsonRecord[] = [];

@@ -300,11 +300,11 @@ class PackagePureTests(unittest.TestCase):
             "forms/decl_1_64.json",
             "forms/sb_08_ids.json",
             "forms/sb_08c.json",
-            "drawings_1_84.pdf",
+            "review_redline.docx",
             "checklists/id_me_checklist.json",
         ):
             self.assertIn(required, names)
-        self.assertTrue(built.artifacts["drawings_1_84.pdf"].startswith(b"%PDF-1.4"))
+        self.assertNotIn("drawings_1_84.pdf", built.artifacts)
         checklist = json.loads(built.artifacts["checklists/id_me_checklist.json"])
         self.assertFalse(checklist["automatedFilingAllowed"])
         self.assertTrue(any("Aug 2026 Patent Center direct-TIFF preview check" in step for step in checklist["steps"]))
@@ -328,7 +328,7 @@ class PackagePureTests(unittest.TestCase):
         )
         self.assertNotIn("forms/sb_08_ids.json", plain.artifacts)
         self.assertNotIn("forms/sb_08c.json", plain.artifacts)
-        self.assertIn("drawings_1_84.pdf", plain.artifacts)
+        self.assertNotIn("drawings_1_84.pdf", plain.artifacts)
 
     def test_signature_boundary_blocks_auto_s_signatures_dsc_esign_and_filing(self):
         ir = dual_docx.CanonicalIR.model_validate(base_ir())

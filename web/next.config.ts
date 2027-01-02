@@ -4,15 +4,16 @@ const sameOriginRoutes =
   "workspace|onboarding|matters|search|docket|compliance|settings|public-references|sign-in|sign-up";
 
 const wordAddinCsp = [
-  "default-src 'self'",
+  "default-src 'none'",
   "script-src 'self' https://appsforoffice.microsoft.com",
-  "connect-src 'self' https://appsforoffice.microsoft.com",
-  "style-src 'self' 'unsafe-inline' https://appsforoffice.microsoft.com",
-  "img-src 'self' data: https://appsforoffice.microsoft.com",
-  "font-src 'self' data: https://appsforoffice.microsoft.com",
+  "connect-src 'self' https://api.workos.com https://appsforoffice.microsoft.com",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "frame-src 'none'",
   "frame-ancestors 'self' https://*.office.com https://*.office365.com https://*.sharepoint.com",
-  "base-uri 'self'",
-  "form-action 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
 ].join("; ");
 
 const config: NextConfig = {
@@ -36,6 +37,10 @@ const config: NextConfig = {
       headers: [
         { key: "Referrer-Policy", value: "no-referrer" },
         { key: "X-Content-Type-Options", value: "nosniff" },
+      ],
+    }, {
+      source: "/((?!word-addin(?:/|$)).*)",
+      headers: [
         { key: "X-Frame-Options", value: "DENY" },
       ],
     }, {
@@ -48,10 +53,16 @@ const config: NextConfig = {
       headers: [{ key: "Referrer-Policy", value: "same-origin" }],
     }, {
       source: "/word-addin",
-      headers: [{ key: "Content-Security-Policy", value: wordAddinCsp }],
+      headers: [
+        { key: "Content-Security-Policy", value: wordAddinCsp },
+        { key: "Referrer-Policy", value: "same-origin" },
+      ],
     }, {
       source: "/word-addin/:path*",
-      headers: [{ key: "Content-Security-Policy", value: wordAddinCsp }],
+      headers: [
+        { key: "Content-Security-Policy", value: wordAddinCsp },
+        { key: "Referrer-Policy", value: "same-origin" },
+      ],
     }];
   },
 };

@@ -910,3 +910,15 @@ button.ps-step[aria-current="step"]:not(:disabled):hover {
 .pilot-followup summary { cursor: pointer; min-block-size: 24px; }
 .pilot-followup-form { display: grid; gap: 0.5rem; justify-items: start; margin-block: 0.75rem; }
 .pilot-followup-form textarea { inline-size: min(100%, 40rem); }
+
+.ps-native-dialog {
+  position: fixed;
+  margin: auto;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+}
+.ps-native-dialog::backdrop { background: rgb(17 25 35 / 60%); }
+.ps-fieldset { min-width: 0; border: 1px solid var(--rule); border-radius: var(--radius-md); padding: 0.75rem; }
+.ps-fieldset legend { padding: 0 0.35rem; }
+.ps-native-dialog { width: min(calc(100% - 2rem), 36rem); padding: 0; }

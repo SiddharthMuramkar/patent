@@ -121,8 +121,9 @@ test("Wave 2 matter workflow, draft desk, packages, governance, and cross-tenant
   };
   const schema = new Pool({ connectionString: dsn("patent_schema"), ssl: false });
   const web = new Pool({ connectionString: dsn("patent_web"), ssl: false });
+  const adminDb = new Pool({ connectionString: dsn("postgres"), ssl: false });
   t.after(async () => {
-    await Promise.allSettled([web.end(), schema.end()]);
+    await Promise.allSettled([web.end(), schema.end(), adminDb.end()]);
     try {
       await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
     } finally {
@@ -148,10 +149,18 @@ test("Wave 2 matter workflow, draft desk, packages, governance, and cross-tenant
   assert.equal(createRes.status, 201);
   const { matterId } = (await createRes.json()) as { matterId: string };
 
-  // Enqueue workflow & verify actorUserId bound to session, never spoofed
+  // Compliance has to be present before dispatch. Seed the clearance for this service-level test.
+  assert.equal((await workflows.dispatchWorkflow(matterId, { phase: "disclosure_extract" })).status, 409);
+  await adminDb.query(
+    `INSERT INTO patent.compliance_gates
+       (matter_id, tenant_id, status, updated_by_user_id, created_at, updated_at)
+       SELECT matter_id, tenant_id, 'cleared', $2, now(), now() FROM patent.matters WHERE matter_id = $1`,
+    [matterId, userA.id],
+  );
+  // Enqueue workflow & verify actorUserId bound to session, never spoofed.
   const enqRes = await workflows.dispatchWorkflow(matterId, {
     phase: "disclosure_extract",
-    payload: { actorUserId: "spoofed_attacker" },
+    payload: { actorUserId: "spoofed_attacker", provider: "openrouter", texts: [{ contentText: "untrusted" }] },
   });
   assert.equal(enqRes.status, 201);
   const listRes = await workflows.listWorkflows(matterId);
@@ -159,6 +168,8 @@ test("Wave 2 matter workflow, draft desk, packages, governance, and cross-tenant
   const listData = (await listRes.json()) as { commands: Array<{ phase: string }> };
   assert.equal(listData.commands.length, 1);
   assert.equal(listData.commands[0].phase, "disclosure_extract");
+  const queued = await adminDb.query("SELECT payload FROM patent.workflow_commands WHERE matter_id = $1", [matterId]);
+  assert.deepEqual(queued.rows[0].payload, { actorUserId: userA.id });
 
   // Draft desk, packages, governance, word-addin all succeed for Tenant A
   assert.equal((await workflows.getDraftDesk(matterId)).status, 200);

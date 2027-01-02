@@ -51,7 +51,7 @@ type DraftDeskPayload = {
     verdict: string;
     blocked: boolean;
     report?: {
-      rubrics?: Record<string, { score?: number; verdict?: string; threshold?: number; findings?: unknown[] }>;
+      rubrics?: Record<string, { score?: number; judgeScores?: number[]; band?: string; verdict?: string; threshold?: number; findings?: unknown[] }>;
       judges?: Array<{ axis?: string; score?: number; passed?: boolean; tier?: string; family?: string; judgeKind?: string }>;
       axes?: Array<{ axis: string; score?: number; passed?: boolean; tier?: string }>;
       summary?: Record<string, unknown>;
@@ -113,18 +113,22 @@ export function DraftStage({ matterId }: { matterId: string }) {
   const [editText, setEditText] = useState("");
   const [editEvidenceRefs, setEditEvidenceRefs] = useState<string[]>([]);
 
-  // Soft-tier waiver form
-  const [waiverAxis, setWaiverAxis] = useState("detectability");
-  const [waiverTier, setWaiverTier] = useState("detectability_soft");
+  // Soft-tier waiver form (matches patent.record_soft_tier_waiver contract)
+  const [waiverAxis, setWaiverAxis] = useState<"detectability" | "eligibility_101_3k">("detectability");
+  const waiverTier = waiverAxis === "detectability" ? "detectability_soft" : "eligibility_101_3k_soft";
   const [waiverJurisdiction, setWaiverJurisdiction] = useState<"US" | "IN">("US");
   const [waiverReason, setWaiverReason] = useState("");
 
   const loadDesk = useCallback(async () => {
     try {
       const res = await fetch(`/api/tenancy/matters/${matterId}/draft`);
-      if (res.ok) {
-        setDesk((await res.json()) as DraftDeskPayload);
-      }
+      if (!res.ok) throw new Error("Could not load the draft workspace.");
+      const updated = (await res.json()) as DraftDeskPayload;
+      setDesk(updated);
+      return updated;
+    } catch (err) {
+      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Could not load the draft." });
+      return null;
     } finally {
       setLoading(false);
     }
@@ -193,18 +197,15 @@ export function DraftStage({ matterId }: { matterId: string }) {
           throw new Error(cmd.lastError || "Worker drafting run failed.");
         }
       }
-      await loadDesk();
-      setNotice(
-        completed
-          ? {
-              tone: "ok",
-              text:
-                action === "start_draft"
-                  ? "Grounded specification assembled and verified across all 5 Layer 2 rubric axes!"
-                  : "Re-verification completed! Review updated findings and rubric scores on the right.",
-            }
-          : { tone: "warn", text: "Workflow is queued — confirm the unified Python worker is running." },
-      );
+      const updated = await loadDesk();
+      const passed = updated?.latestReport?.verdict === "PASS" && !updated?.latestReport?.blocked;
+      setNotice(completed ? {
+        tone: passed ? "ok" : "warn",
+        text: passed && action === "start_draft"
+          ? "Grounded specification assembled and verified across all 5 Layer 2 rubric axes!"
+          : passed ? "Re-verification completed. Review the updated findings and rubric scores."
+            : "Verification completed with outstanding findings. Review the scorecard before exporting.",
+      } : { tone: "warn", text: "Drafting remains queued. Return to this page to see the latest status." });
     } catch (err) {
       setNotice({ tone: "error", text: err instanceof Error ? err.message : "Workflow error." });
     } finally {
@@ -219,9 +220,6 @@ export function DraftStage({ matterId }: { matterId: string }) {
     const refs = new Set<string>();
     for (const p of section.paragraphs) {
       for (const r of p.evidenceRefs ?? []) refs.add(r);
-    }
-    if (refs.size === 0 && kgNodeMap.size > 0) {
-      refs.add(Array.from(kgNodeMap.keys())[0]);
     }
     setEditEvidenceRefs(Array.from(refs));
   }
@@ -252,12 +250,29 @@ export function DraftStage({ matterId }: { matterId: string }) {
       setEditingSlotId(null);
       await loadDesk();
       setNotice({
-        tone: "ok",
-        text: `Saved inline edit to ${slotId}. Claim Freeze remained intact; slot marked 'needs_reverify'.`,
+        tone: "info",
+        text: `Saved inline edit to ${slotId}. Claim Freeze remained intact; verification is pending.`,
       });
+      if (data.commandId) {
+        setPolling(true);
+        for (let attempt = 0; attempt < 60; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          const response = await fetch(`/api/tenancy/matters/${matterId}/workflows`);
+          if (!response.ok) continue;
+          const payload = await response.json();
+          const command = (payload.commands ?? []).find((c: { commandId: string }) => c.commandId === data.commandId);
+          if (command?.status === "failed") throw new Error(command.lastError || "The edit was saved but verification failed.");
+          if (command?.status === "completed") {
+            await loadDesk();
+            setNotice({ tone: "ok", text: "Claim Freeze remained intact. Verification finished; review the updated scorecard." });
+            break;
+          }
+        }
+      }
     } catch (err) {
       setNotice({ tone: "error", text: err instanceof Error ? err.message : "Edit failed." });
     } finally {
+      setPolling(false);
       setBusy(false);
     }
   }
@@ -571,13 +586,17 @@ export function DraftStage({ matterId }: { matterId: string }) {
                     : desk?.latestReport
                       ? "evaluated"
                       : "pending");
+                const judgeCount =
+                  Array.isArray(entry?.judgeScores) && entry.judgeScores.length > 0
+                    ? entry.judgeScores.length
+                    : matchingJudges.length;
                 return (
                   <div key={axis.key} className="ps-row-between" style={{ padding: "0.45rem 0", borderBottom: "1px solid var(--rule)" }}>
                     <div>
                       <strong className="ps-small">{axis.label}</strong>
                       <div className="ps-mono ps-small ps-muted">
                         {axis.key}
-                        {matchingJudges.length > 0 ? ` · ${matchingJudges.length} judges` : ""}
+                        {judgeCount > 0 ? ` · ${judgeCount} judges` : ""}
                       </div>
                     </div>
                     <div className="ps-row">
@@ -618,22 +637,18 @@ export function DraftStage({ matterId }: { matterId: string }) {
           >
             <div className="ps-stack-sm">
               <label className="ps-field">
-                <span className="ps-label">Rubric Axis</span>
-                <select className="ps-select" value={waiverAxis} onChange={(e) => setWaiverAxis(e.target.value)}>
-                  <option value="detectability">Detectability</option>
-                  <option value="divided_infringement">Divided Infringement</option>
-                  <option value="eligibility">Eligibility</option>
-                  <option value="enablement">Enablement</option>
+                <span className="ps-label">Waivable Soft-Tier Rubric Axis</span>
+                <select
+                  className="ps-select"
+                  value={waiverAxis}
+                  onChange={(e) => setWaiverAxis(e.target.value as "detectability" | "eligibility_101_3k")}
+                >
+                  <option value="detectability">Detectability (detectability_soft)</option>
+                  <option value="eligibility_101_3k">Subject-Matter Eligibility §101 / §3(k) (eligibility_101_3k_soft)</option>
                 </select>
-              </label>
-              <label className="ps-field">
-                <span className="ps-label">Soft-Tier Code</span>
-                <select className="ps-select" value={waiverTier} onChange={(e) => setWaiverTier(e.target.value)}>
-                  <option value="detectability_soft">detectability_soft</option>
-                  <option value="divided_infringement_soft">divided_infringement_soft</option>
-                  <option value="eligibility_soft">eligibility_soft</option>
-                  <option value="enablement_soft">enablement_soft</option>
-                </select>
+                <span className="ps-help">
+                  Divided Infringement, Enablement, and Anti-Parroting are non-waivable statutory/grounding hard blocks.
+                </span>
               </label>
               <label className="ps-field">
                 <span className="ps-label">Jurisdiction</span>

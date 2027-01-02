@@ -6,6 +6,7 @@ export type LoadedMatter = {
   matterId: string;
   tenantId: string;
   title: string;
+  isSample: boolean;
   ownerUserId: string;
   createdAt: string;
   updatedAt: string;
@@ -24,11 +25,12 @@ export async function loadAuthenticatedMatter(
       matter_id: string;
       tenant_id: string;
       title: string;
+      is_sample: boolean;
       owner_user_id: string;
       created_at: Date;
       updated_at: Date;
     }>(
-      `SELECT matter_id, tenant_id, title, owner_user_id, created_at, updated_at
+      `SELECT matter_id, tenant_id, title, is_sample, owner_user_id, created_at, updated_at
          FROM patent.matters
         WHERE matter_id = $1`,
       [matterId],
@@ -39,6 +41,7 @@ export async function loadAuthenticatedMatter(
       matterId: row.matter_id,
       tenantId: row.tenant_id,
       title: row.title,
+      isSample: row.is_sample,
       ownerUserId: row.owner_user_id,
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),

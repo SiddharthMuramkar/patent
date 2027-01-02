@@ -24,6 +24,11 @@ export function OrgSettingsClient() {
   const [ceilingReason, setCeilingReason] = useState("Monthly drafting budget ceiling");
   const [siemUrl, setSiemUrl] = useState("https://siem.example.com/events");
   const [siemSecret, setSiemSecret] = useState("enterprise-siem-signing-secret-v1");
+  const [practUserId, setPractUserId] = useState("");
+  const [practJurisdiction, setPractJurisdiction] = useState<"US" | "IN">("US");
+  const [practRegNum, setPractRegNum] = useState("84,219");
+  const [practRegister, setPractRegister] = useState("USPTO OED Patent Practitioner Register");
+  const [practSourceUrl, setPractSourceUrl] = useState("https://oedci.uspto.gov/OEDCI/practitionerSearchEntry");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
@@ -84,6 +89,47 @@ export function OrgSettingsClient() {
       return;
     }
     setNotice({ tone: "ok", text: "Created content-free SIEM CloudEvents webhook subscription." });
+    await load();
+  }
+
+  async function registerPractitioner() {
+    if (!practUserId.trim() || !practRegNum.trim()) {
+      setNotice({ tone: "error", text: "Provide the practitioner user ID and official registration number." });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    const checkedAt = new Date().toISOString();
+    const digestInput = new TextEncoder().encode(
+      `${practUserId.trim()}|${practJurisdiction}|${practRegNum.trim()}|${practSourceUrl.trim()}|${checkedAt}`,
+    );
+    const hashBuf = await window.crypto.subtle.digest("SHA-256", digestInput);
+    const snapshotSha256 = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const res = await fetch("/api/tenancy/practitioners", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        userId: practUserId.trim(),
+        jurisdiction: practJurisdiction,
+        registrationNumber: practRegNum.trim(),
+        registerName: practRegister.trim() || "Public Patent Practitioner Register",
+        evidence: {
+          sourceUrl: practSourceUrl.trim(),
+          checkedAt,
+          snapshotSha256,
+        },
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setNotice({ tone: "error", text: json.error || "Could not register practitioner verification." });
+      return;
+    }
+    setPractUserId("");
+    setNotice({ tone: "ok", text: `Registered ${practJurisdiction} practitioner verification (${practRegNum.trim()}).` });
     await load();
   }
 
@@ -213,6 +259,49 @@ export function OrgSettingsClient() {
         </Card>
 
         <Card title={`Verified Practitioners (${data?.practitioners.length ?? 0})`}>
+          {data?.tenantKind === "firm" && (data.orgRole === "tenant_owner" || data.orgRole === "tenant_admin") && (
+            <div className="ps-stack-sm" style={{ marginBottom: "0.85rem", paddingBottom: "0.85rem", borderBottom: "1px solid var(--rule)" }}>
+              <div className="ps-grid-2">
+                <label className="ps-field">
+                  <span className="ps-label">Practitioner User ID</span>
+                  <input className="ps-input" placeholder="user_..." value={practUserId} onChange={(e) => setPractUserId(e.target.value)} />
+                </label>
+                <label className="ps-field">
+                  <span className="ps-label">Jurisdiction</span>
+                  <select
+                    className="ps-select"
+                    value={practJurisdiction}
+                    onChange={(e) => {
+                      const jur = e.target.value as "US" | "IN";
+                      setPractJurisdiction(jur);
+                      setPractRegister(jur === "US" ? "USPTO OED Patent Practitioner Register" : "IP India Register of Patent Agents");
+                      setPractSourceUrl(
+                        jur === "US"
+                          ? "https://oedci.uspto.gov/OEDCI/practitionerSearchEntry"
+                          : "https://iprsearch.ipindia.gov.in/AgentRegister/",
+                      );
+                    }}
+                  >
+                    <option value="US">US — USPTO OED</option>
+                    <option value="IN">IN — IP India Patent Agent</option>
+                  </select>
+                </label>
+                <label className="ps-field">
+                  <span className="ps-label">Registration #</span>
+                  <input className="ps-input" value={practRegNum} onChange={(e) => setPractRegNum(e.target.value)} />
+                </label>
+                <label className="ps-field">
+                  <span className="ps-label">Public Register URL</span>
+                  <input className="ps-input" value={practSourceUrl} onChange={(e) => setPractSourceUrl(e.target.value)} />
+                </label>
+              </div>
+              <div>
+                <button type="button" className="ps-btn ps-btn-sm ps-btn-primary" disabled={busy || !practUserId.trim()} onClick={registerPractitioner}>
+                  Register Verified Practitioner
+                </button>
+              </div>
+            </div>
+          )}
           {(data?.practitioners.length ?? 0) === 0 ? (
             <p className="ps-small ps-muted">
               No verified US USPTO or IP India registered patent practitioners linked yet. Verified practitioners unlock

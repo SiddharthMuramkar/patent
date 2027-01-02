@@ -246,7 +246,7 @@ test("fee-aware Claim Tree, verbatim supplied-claim fast path, Claim Freeze and 
     assert.deepEqual(impacts.retainedSlots, ["details-01"]);
   });
 
-  await t.test("real Postgres Claim Freeze seals immutable revisions, audits soft-tier waiver and scopes post-freeze impacts", async () => {
+  await t.test("real Postgres Claim Freeze seals immutable revisions, rejects caller-supplied gate bypasses and scopes post-freeze impacts", async () => {
     const matterRes = await asUser(inventor, () => tenancy.createMatter({ title: "Synthetic claim matter" }));
     assert.equal(matterRes.status, 201);
     const matterId = (await matterRes.json()).matterId as string;
@@ -282,35 +282,27 @@ test("fee-aware Claim Tree, verbatim supplied-claim fast path, Claim Freeze and 
       claimTree: generated.tree, gateChecks: passingChecks, confirmHumanFreeze: false,
     }));
     assert.equal(unconfirmed.status, 422);
-    // Hard block prevents sealing and writes no revision.
+    // A client-supplied passing gate report cannot waive the missing compliance state.
+    const missingCompliance = await asUser(inventor, () => claims.freeze(matterId, {
+      claimTree: generated.tree, gateChecks: passingChecks, confirmHumanFreeze: true,
+    }));
+    assert.equal(missingCompliance.status, 409);
+    await adminDb.query(
+      `INSERT INTO patent.compliance_gates
+        (matter_id, tenant_id, facts, status, updated_by_user_id, created_at, updated_at)
+        SELECT matter_id, tenant_id, '{"intendedJurisdictions":["IN","US"]}'::jsonb,
+               'cleared', $2, $3, $3 FROM patent.matters WHERE matter_id = $1`,
+      [matterId, inventor.id, clock],
+    );
+    // Invalid grounding cannot be overridden by caller-provided passing assessments.
+    const ungrounded = structuredClone(generated.tree) as any;
+    ungrounded.claims[0].elements[0].kgNodeIds = ["KG.N0011"];
     const hardBlocked = await asUser(inventor, () => claims.freeze(matterId, {
-      claimTree: generated.tree,
-      gateChecks: { detectability: { claims: [{ claimId: "C1", score: 0.3, tag: "server_blackbox" }] } },
-      confirmHumanFreeze: true,
+      claimTree: ungrounded, gateChecks: passingChecks, confirmHumanFreeze: true,
     }));
     assert.equal(hardBlocked.status, 409);
     const beforeFreeze = await adminDb.query("SELECT count(*)::int AS count FROM patent.claim_revisions WHERE matter_id = $1", [matterId]);
     assert.equal(beforeFreeze.rows[0].count, 1);
-    // Soft detectability acknowledged by Mode A inventor with audited waiver.
-    const softFrozen = await asUser(inventor, () => claims.freeze(matterId, {
-      claimTree: generated.tree,
-      gateChecks: { detectability: { claims: [{ claimId: "C1", score: 0.62, tag: "wire_api_observable" }] } },
-      waiverRequest: { jurisdiction: "US", reason: "Inventor acknowledged soft detectability", details: { axis: "detectability" } },
-      confirmHumanFreeze: true,
-    }));
-    assert.equal(softFrozen.status, 201);
-    const softBody = await softFrozen.json();
-    assert.equal(softBody.isFrozen, true);
-    assert.equal(softBody.waiver.tier, "detectability_soft");
-    assert.equal(softBody.waiver.mode, "A");
-    const waiverRow = await adminDb.query(
-      "SELECT mode, verified_practitioner, tier, reason FROM patent.verification_waivers WHERE waiver_id = $1",
-      [softBody.waiver.waiverId],
-    );
-    assert.deepEqual(waiverRow.rows[0], {
-      mode: "A", verified_practitioner: false, tier: "detectability_soft",
-      reason: "Inventor acknowledged soft detectability",
-    });
     // Passing freeze seals immutable content-hashed Claim Revision.
     const frozenRes = await asUser(inventor, () => claims.freeze(matterId, {
       claimTree: generated.tree, gateChecks: passingChecks, confirmHumanFreeze: true,
@@ -337,7 +329,7 @@ test("fee-aware Claim Tree, verbatim supplied-claim fast path, Claim Freeze and 
     assert.equal((await asUser(other, () => claims.getLatest(matterId))).status, 404);
     const revisions = await asUser(inventor, () => claims.listRevisions(matterId));
     assert.equal(revisions.status, 200);
-    assert.ok((await revisions.json()).length >= 3);
+    assert.ok((await revisions.json()).length >= 2);
     // Seed two affected slots and edit frozen claims: new draft requires re-freeze, only affected slot flagged.
     await adminDb.query(
       `INSERT INTO patent.spec_slots
