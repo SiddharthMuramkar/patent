@@ -149,6 +149,50 @@ const sqlErrorMap: Record<string, [number, string]> = {
   filing_package_not_found: [404, "Filing package not found."],
 };
 
+/** A generated package is only current while its exact reviewed source stays current. */
+async function packageSourceIsCurrent(client: PoolClient, pkg: PackageRow): Promise<boolean> {
+  const source = pkg.gate_snapshot;
+  const result = await client.query<{
+    spec_revision_id: string; content_hash: string; claim_revision_id: string;
+    latest_claim_id: string | null; latest_claim_frozen: boolean | null;
+    compliance_status: string | null; last_evaluated_at: Date | string | null;
+    verification_status: string | null; spec_hash: string | null;
+  }>(
+    `SELECT spec.spec_revision_id, spec.content_hash, spec.claim_revision_id,
+            claim.revision_id AS latest_claim_id, claim.is_frozen AS latest_claim_frozen,
+            gate.status AS compliance_status, gate.last_evaluated_at,
+            verify.status AS verification_status, verify.spec_hash
+       FROM patent.spec_revisions spec
+       LEFT JOIN LATERAL (
+         SELECT revision_id, is_frozen FROM patent.claim_revisions
+          WHERE matter_id = spec.matter_id AND tenant_id = spec.tenant_id
+          ORDER BY revision_number DESC LIMIT 1
+       ) claim ON true
+       LEFT JOIN patent.compliance_gates gate ON gate.matter_id = spec.matter_id
+       LEFT JOIN LATERAL (
+         SELECT vr.status, rnd.spec_hash FROM patent.verification_runs vr
+         LEFT JOIN patent.verification_rounds rnd ON rnd.run_id = vr.run_id AND rnd.round_no = vr.current_round
+          WHERE vr.spec_revision_id = spec.spec_revision_id
+          ORDER BY vr.created_at DESC, vr.updated_at DESC LIMIT 1
+       ) verify ON true
+      WHERE spec.matter_id = $1 AND spec.tenant_id = $2
+      ORDER BY spec.created_seq DESC LIMIT 1`,
+    [pkg.matter_id, pkg.tenant_id],
+  );
+  const latest = result.rows[0];
+  if (!latest) return !source.sourceSpecRevisionId; // legacy package with no studio specification
+  const proofExpiry = pkg.entity_snapshot.proofExpiresAt;
+  if (typeof proofExpiry === "string" && new Date(proofExpiry).getTime() <= Date.now()) return false;
+  return source.sourceSpecRevisionId === latest.spec_revision_id &&
+    source.sourceSpecHash === latest.content_hash &&
+    source.sourceClaimRevisionId === latest.claim_revision_id &&
+    latest.latest_claim_id === latest.claim_revision_id && latest.latest_claim_frozen === true &&
+    latest.compliance_status === "cleared" &&
+    typeof source.sourceComplianceEvaluatedAt === "string" &&
+    new Date(source.sourceComplianceEvaluatedAt).getTime() === new Date(latest.last_evaluated_at ?? 0).getTime() &&
+    latest.verification_status === "passed" && latest.spec_hash === latest.content_hash;
+}
+
 function sqlFailure(error: unknown, label: string): Response {
   const message = isRecord(error) && typeof error.message === "string" ? error.message : "";
   const mapped = sqlErrorMap[message];
@@ -285,12 +329,15 @@ export function makeFilingPackageOperations(pool: Pool, readIdentity: ReadIdenti
       const reason = isNonEmptyText(body.reason, 500) ? body.reason.trim() : null;
       try {
         return await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
-          const currentResult = await client.query<{ status: FilingPackageStatus; matter_id: string; tenant_id: string }>(
-            "SELECT status, matter_id, tenant_id FROM patent.filing_packages WHERE package_id = $1 FOR UPDATE",
+          const currentResult = await client.query<PackageRow>(
+            `SELECT ${packageColumns} FROM patent.filing_packages WHERE package_id = $1 FOR UPDATE`,
             [packageId],
           );
           const current = currentResult.rows[0];
           if (!current) return failure(404, "Filing package not found.");
+          if (target !== "superseded" && !(await packageSourceIsCurrent(client, current))) {
+            return failure(409, "The reviewed source has changed. Generate a new filing package.");
+          }
           if (!allowedTransitions[current.status].includes(target)) {
             return failure(409, "That lifecycle transition is not permitted.");
           }
@@ -400,6 +447,9 @@ export function makeFilingPackageOperations(pool: Pool, readIdentity: ReadIdenti
           );
           const pkg = packageResult.rows[0];
           if (!pkg) return failure(404, "Filing package artifact not found.");
+          if (!(await packageSourceIsCurrent(client, pkg))) {
+            return failure(409, "The reviewed source has changed. Generate a new filing package.");
+          }
           if (invalidateInput) {
             const matterId = invalidateInput.matterId || pkg.matter_id;
             if (isUuid(matterId)) {

@@ -943,7 +943,7 @@ def _render_review_redline(ir: CanonicalIR, parent: CanonicalIR | None) -> bytes
     _add_watermark(document, cfg)
     buffer = io.BytesIO()
     document.save(buffer)
-    return _normalize_fonts_package(buffer.getvalue(), keep_theme=True)
+    return _normalize_fonts_package(buffer.getvalue(), keep_theme=True, timestamp=ir.timestamp)
 
 
 # ---------------------------------------------------------------------------
@@ -1153,8 +1153,14 @@ def _serialize_xml(root: etree._Element) -> bytes:
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
 
 
-def _normalize_fonts_package(data: bytes, *, keep_theme: bool = True) -> bytes:
+def _normalize_fonts_package(
+    data: bytes,
+    *,
+    keep_theme: bool = True,
+    timestamp: str | None = None,
+) -> bytes:
     parts = _read_parts(data)
+    pinned_date = timestamp or DEFAULT_TIMESTAMP
     for name in list(parts):
         if name.endswith(".xml") and (name.startswith("word/") or name == "[Content_Types].xml"):
             if name == "[Content_Types].xml":
@@ -1166,7 +1172,11 @@ def _normalize_fonts_package(data: bytes, *, keep_theme: bool = True) -> bytes:
             changed = False
             for el in root.iter():
                 local = _local(el)
-                if local == "rFonts":
+                if local == "comment" and _ns(el) == W_NS:
+                    if el.get(_w("date")) != pinned_date:
+                        el.set(_w("date"), pinned_date)
+                        changed = True
+                elif local == "rFonts":
                     for attr in list(el.attrib):
                         if etree.QName(attr).localname.lower().endswith("theme"):
                             del el.attrib[attr]

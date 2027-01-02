@@ -32,9 +32,9 @@ const zdrHeaders = {
 
 const catalogPayload = {
   data: [
-    { id: "gpt-6.1-sol", has_zdr: true, provider: "openai", inference_region: "us" },
-    { id: "claude-sonnet-5.6", has_zdr: true, provider: "anthropic", inference_region: "us" },
-    { id: "claude-opus-5.6", has_zdr: false, provider: "anthropic", inference_region: "us" },
+    { id: "openai/gpt-4.1", has_zdr: true, provider: "openai", inference_region: "us" },
+    { id: "anthropic/claude-sonnet-4.5", has_zdr: true, provider: "anthropic", inference_region: "us" },
+    { id: "anthropic/claude-opus-4.5", has_zdr: false, provider: "anthropic", inference_region: "us" },
   ],
 };
 
@@ -113,7 +113,10 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
     fetchCalls.push({ url: input, init });
     return fetchBehavior(input, init);
   };
-  const gate = makeReleaseGateOperations(web, readIdentity, { now, fetchFn });
+  const isOperatorEmail = (email: string) => email === owner.email;
+  const zdrBaseUrl = "https://gateway.patent-studio.example/v1";
+  const gate = makeReleaseGateOperations(web, readIdentity, { now, fetchFn, operatorPool: schema, isOperatorEmail, zdrBaseUrl });
+  const webOnlyGate = makeReleaseGateOperations(web, readIdentity, { now, fetchFn, isOperatorEmail, zdrBaseUrl });
 
   await asUser("owner", owner, async () => {
     assert.equal((await tenancy.context()).status, 200);
@@ -224,7 +227,7 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
         status: 200,
         headers: { "content-type": "application/json", "x-vercel-ai-gateway-region": "us" },
       });
-    const missingHeaders = await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
+    const missingHeaders = await asUser("owner", owner, () => gate.verifyZdrAndRecord());
     assert.equal(missingHeaders.status, 422);
     assert.equal((await missingHeaders.json()).code, "zdr_headers_invalid");
     fetchBehavior = async () =>
@@ -232,28 +235,68 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
         status: 200,
         headers: { ...zdrHeaders, "x-vercel-ai-gateway-region": "eu" },
       });
-    const nonUs = await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
+    const nonUs = await asUser("owner", owner, () => gate.verifyZdrAndRecord());
     assert.equal(nonUs.status, 422);
     assert.equal((await nonUs.json()).code, "zdr_region_not_us");
     fetchBehavior = async () =>
       new Response(JSON.stringify({ data: [catalogPayload.data[0]] }), { status: 200, headers: zdrHeaders });
-    const noBlockedProbe = await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
+    const noBlockedProbe = await asUser("owner", owner, () => gate.verifyZdrAndRecord());
     assert.equal(noBlockedProbe.status, 422);
     assert.equal((await noBlockedProbe.json()).code, "zdr_blocked_model_probe_missing");
     fetchBehavior = async () => {
       throw new Error("synthetic network failure");
     };
-    const networkError = await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
+    const networkError = await asUser("owner", owner, () => gate.verifyZdrAndRecord());
     assert.equal(networkError.status, 422);
     assert.equal((await networkError.json()).code, "zdr_catalog_fetch_failed");
-    assert.equal(zdrGuard({ id: "claude-opus-5.6", has_zdr: false, provider: "anthropic", inference_region: "us" }).allowed, false);
+    assert.equal(zdrGuard({ id: "anthropic/claude-opus-4.5", has_zdr: false, provider: "anthropic", inference_region: "us" }).allowed, false);
     assert.equal(zdrGuard({ id: "azure-model", has_zdr: true, provider: "azure", inference_region: "us" }).allowed, false);
     assert.equal(zdrGuard({ id: "eu-model", has_zdr: true, provider: "openai", inference_region: "eu" }).allowed, false);
-    assert.equal(zdrGuard({ id: "gpt-6.1-sol", has_zdr: true, provider: "openai", inference_region: "us" }).allowed, true);
+    assert.equal(zdrGuard({ id: "openai/gpt-4.1", has_zdr: true, provider: "openai", inference_region: "us" }).allowed, true);
     fetchCalls.length = 0;
     fetchBehavior = async () =>
       new Response(JSON.stringify(catalogPayload), { status: 200, headers: zdrHeaders });
-    const passed = await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
+    // Negative test: patent_web cannot record ZDR verification, unlock real data, or register eval fixtures even with spoofed GUC.
+    const webZdr = await asUser("owner", owner, () => webOnlyGate.verifyZdrAndRecord());
+    assert.equal(webZdr.status, 403);
+    assert.equal(fetchCalls.length, 0, "Database role denial must occur before a network request");
+    const nonOperator = { id: "user_gate_nonoperator", email: "nonoperator@example.test", emailVerified: true };
+    assert.equal((await asUser("member", nonOperator, () => gate.verifyZdrAndRecord())).status, 403);
+    assert.equal(fetchCalls.length, 0, "User authorization must occur before a network request");
+    const webUnlock = await asUser("owner", owner, () => webOnlyGate.setEnabled({ enabled: false, reason: "web attempt" }));
+    assert.equal(webUnlock.status, 403);
+    const webFixture = await asUser("owner", owner, () => webOnlyGate.registerFixture({
+      fixtureId: "EVAL-NEGATIVE_CONTROL-9991",
+      suiteVersion: "phase1-evals-2026-01",
+      fixtureType: "NEGATIVE_CONTROL",
+      tier: "T2",
+      metadata: { synthetic: true },
+    }));
+    assert.equal(webFixture.status, 403);
+    const spoofClient = await web.connect();
+    try {
+      await spoofClient.query("BEGIN");
+      await spoofClient.query("SELECT set_config('app.platform_operator', 'true', true)");
+      assert.equal((await spoofClient.query("SELECT patent.is_platform_operator() AS op")).rows[0].op, false);
+      for (const [sql, params] of [
+        ["SELECT patent.set_real_data_unlock(true, 'spoof', $1::timestamptz)", [clock.toISOString()]],
+        ["SELECT patent.record_zdr_catalog_verification('v-spoof', 'https://evil', 'passed', $1::timestamptz, $2::timestamptz, '{}'::jsonb)", [clock.toISOString(), new Date(clock.getTime() + 86_400_000).toISOString()]],
+        ["SELECT patent.register_eval_fixture('EVAL-SPOOF-1', 's', 'NEGATIVE_CONTROL', 'T2', '{\"synthetic\":true}'::jsonb, $1::timestamptz)", [clock.toISOString()]],
+      ] as const) {
+        await spoofClient.query("SAVEPOINT sp_spoof");
+        await assert.rejects(
+          () => spoofClient.query(sql, [...params]),
+          /permission denied|platform_operator_required/,
+        );
+        await spoofClient.query("ROLLBACK TO SAVEPOINT sp_spoof");
+      }
+      await spoofClient.query("ROLLBACK");
+    } finally {
+      await spoofClient.query("ROLLBACK").catch(() => {});
+      spoofClient.release();
+    }
+    fetchCalls.length = 0;
+    const passed = await asUser("owner", owner, () => gate.verifyZdrAndRecord());
     assert.equal(passed.status, 201);
     const body = await passed.json();
     assert.equal(body.status, "passed");
@@ -261,7 +304,7 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
     assert.equal(body.evidence.rejectedHasZdrFalse, true);
     assert.equal(body.evidence.usOnly, true);
     assert.equal(body.evidence.localGuardRejectedBeforeSend, true);
-    assert.equal(body.evidence.rejectedModelId, "claude-opus-5.6");
+    assert.equal(body.evidence.rejectedModelId, "anthropic/claude-opus-4.5");
     // Only the catalog GET is sent; blocked has_zdr=false model never receives a request.
     assert.equal(fetchCalls.length, 1);
     assert.match(fetchCalls[0].url, /\/models$/);
@@ -475,7 +518,7 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
     assert.equal(status.components.zdr.passed, false);
     assert.ok(status.reasons.includes("zdr_verification_expired"));
     const reverified = await asUser("owner", owner, () =>
-      gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }),
+      gate.verifyZdrAndRecord(),
     );
     assert.equal(reverified.status, 201);
     status = await (await asUser("owner", owner, () => gate.status())).json();
@@ -484,7 +527,7 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
     // Practitioner sign-off expires 2026-05-01; T2 fixtures become provisional and block release.
     advanceTo("2026-05-02T00:00:00.000Z");
     const reverified2 = await asUser("owner", owner, () =>
-      gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }),
+      gate.verifyZdrAndRecord(),
     );
     assert.equal(reverified2.status, 201);
     status = await (await asUser("owner", owner, () => gate.status())).json();
@@ -515,7 +558,7 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
 
     // Eval release records expire 2026-06-01.
     advanceTo("2026-06-02T00:00:00.000Z");
-    assert.equal((await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }))).status, 201);
+    assert.equal((await asUser("owner", owner, () => gate.verifyZdrAndRecord())).status, 201);
     status = await (await asUser("owner", owner, () => gate.status())).json();
     assert.equal(status.unlocked, false);
     assert.equal(status.components.evals.passed, false);

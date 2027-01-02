@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' https://appsforoffice.microsoft.com; connect-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    />
+    <title>Patent Studio Word Add-in Sign-in</title>
+  </head>
+  <body>
+    <p id="auth-message">Completing sign-in…</p>
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <script src="oauth-callback.js"></script>
+  </body>
+</html>

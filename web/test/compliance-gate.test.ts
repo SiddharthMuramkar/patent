@@ -593,6 +593,39 @@ test("pre-intake compliance gate, FFL routing, unsupported loci and worst-case e
     assert.equal(naturalBody.entityStatus.india.label, "Natural Person");
   });
 
+  await t.test("preserves existing IN/IN matter_export_posture when compliance_gates is upserted with real facts", async () => {
+    const matterRes = await asUser(inventor, () => makeTenancyOperations(web, readIdentity, { now }).createMatter({
+      title: "Synthetic IN posture survival matter",
+    }));
+    assert.equal(matterRes.status, 201);
+    const { matterId } = await json<{ matterId: string }>(matterRes);
+
+    await withRuntimeRole(web, { tenantId: state.tenantId, userId: inventor.id, now: clock }, async (client) => {
+      await client.query(
+        `INSERT INTO patent.matter_export_posture
+           (tenant_id, matter_id, origin_jurisdiction, matter_jurisdiction, published, ffl_cleared,
+            ffl_evidence, updated_by_user_id, updated_at)
+         VALUES ($1, $2, 'IN', 'IN', false, false, '{}'::jsonb, $3, $4)`,
+        [state.tenantId, matterId, inventor.id, clock.toISOString()],
+      );
+    });
+
+    const facts = baseFacts();
+    const submitted = await asUser(inventor, () => gateOps().submitDeclarations(matterId, facts));
+    assert.equal(submitted.status, 200);
+
+    const postureAfterSubmit = await withRuntimeRole(web, { tenantId: state.tenantId, userId: inventor.id, now: clock }, async (client) => {
+      const res = await client.query<{ origin_jurisdiction: string; matter_jurisdiction: string; ffl_evidence: Record<string, unknown> }>(
+        "SELECT origin_jurisdiction, matter_jurisdiction, ffl_evidence FROM patent.matter_export_posture WHERE tenant_id = $1 AND matter_id = $2",
+        [state.tenantId, matterId],
+      );
+      return res.rows[0];
+    });
+    assert.equal(postureAfterSubmit.origin_jurisdiction, "IN");
+    assert.equal(postureAfterSubmit.matter_jurisdiction, "IN");
+    assert.equal(postureAfterSubmit.ffl_evidence.syncedFromComplianceGate, true);
+  });
+
   await t.test("pure evaluator rejects missing disclosure declarations and unsupported AA instead of guessing", () => {
     const pure = evaluateCompliance({
       ...baseFacts(),

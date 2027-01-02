@@ -4,9 +4,10 @@ import { makeSearchGovernanceOperations } from "../../../../../../../src/search-
 import { getWorkosConfig } from "../../../../../../../src/workos-config";
 import { withWorkosRequest } from "../../../../../../../src/workos-request";
 
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context: { params: Promise<{ matterId: string }> }) {
+  const { matterId } = await context.params;
   return withWorkosRequest(request, getWorkosConfig(), (identity) =>
-    makeSearchGovernanceOperations(getWebDatabasePool(), identity).listLitigationHolds());
+    makeSearchGovernanceOperations(getWebDatabasePool(), identity).listLitigationHolds(matterId));
 }
 
 export async function POST(request: NextRequest, context: { params: Promise<{ matterId: string }> }) {

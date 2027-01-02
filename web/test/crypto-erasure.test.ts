@@ -14,14 +14,19 @@ import {
   InMemoryBlobStorage,
   InMemoryKeyCustody,
   DekCache,
+  FileSystemKeyCustody,
   aesGcmDecrypt,
   aesGcmEncrypt,
   buildColumnAad,
   buildRecordAad,
+  getDefaultKeyCustody,
   makeCryptoOperations,
 } from "../src/crypto";
 import { makeEntitlementOperations } from "../src/entitlements";
 import { makeTenancyOperations } from "../src/tenancy";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 type TestIdentity = UserIdentity & { id: string };
 
@@ -143,7 +148,7 @@ test("split-key DEK crypto-erasure, retention, litigation hold, lifecycle and pl
   const storage = new InMemoryBlobStorage();
   const workos = new RecordingWorkosPurgePort();
 
-  const tenancy = () => makeTenancyOperations(pools.web, readIdentity, { now });
+  const tenancy = () => makeTenancyOperations(pools.web, readIdentity, { now, keyCustody });
   const crypto = (options: Parameters<typeof makeCryptoOperations>[2] = {}) =>
     makeCryptoOperations(pools.web, readIdentity, { now, keyCustody, storage, workos, ...options });
   const entitlements = () => makeEntitlementOperations(pools.web, readIdentity, { now });
@@ -673,5 +678,94 @@ test("split-key DEK crypto-erasure, retention, litigation hold, lifecycle and pl
       (error: unknown) => error instanceof CryptoError && error.code === "share_ext_missing",
     );
     restoredOps.dispose();
+  });
+
+  await t.test("initializes DEK v1 on createMatter, persists FileSystemKeyCustody, rotates matter_upload_blobs, and fails closed outside local dev", async () => {
+    // 1. createMatter initializes active DEK v1 in patent.matter_dek_shares
+    const created = await asUser(inventor, () => tenancy().createMatter({ title: "DEK Auto Init Matter" }));
+    assert.equal(created.status, 201);
+    const dekMatterId = (await json(created)).matterId;
+    const shareCheck = await withRuntimeRole(
+      pools.web,
+      { tenantId: state.inventorTenantId, userId: inventor.id, now: clock },
+      (client) => client.query<{ key_version: number; status: string }>(
+        "SELECT key_version, status FROM patent.matter_dek_shares WHERE matter_id = $1 ORDER BY key_version",
+        [dekMatterId],
+      ),
+    );
+    assert.deepEqual(shareCheck.rows, [{ key_version: 1, status: "active" }]);
+
+    // 2. FileSystemKeyCustody persists share_ext across instances and zero-erases on delete
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "patent-fs-custody-test-"));
+    try {
+      const master = Buffer.alloc(32, 0x42);
+      const fsCustodyA = new FileSystemKeyCustody({ dir: tmpDir, masterKey: master });
+      const fsCustodyB = new FileSystemKeyCustody({ dir: tmpDir, masterKey: master });
+      const sampleTenancy = makeTenancyOperations(pools.web, readIdentity, { now, keyCustody: fsCustodyA });
+      const sampleRes = await asUser(inventor, () => sampleTenancy.createSampleMatter());
+      assert.equal(sampleRes.status, 201);
+      const sampleMatterId = (await json(sampleRes)).matterId;
+
+      const fsCryptoB = makeCryptoOperations(pools.web, readIdentity, { now, keyCustody: fsCustodyB, storage, workos });
+      const rot = await asUser(inventor, () => fsCryptoB.rotateMatterKey(sampleMatterId, { reason: "Rotate upload blob DEK" }));
+      assert.equal(rot.previousVersion, 1);
+      assert.equal(rot.keyVersion, 2);
+      assert.equal(rot.reencryptedUploads, 1);
+
+      const blobAfterRot = await withRuntimeRole(
+        pools.web,
+        { tenantId: state.inventorTenantId, userId: inventor.id, now: clock },
+        (client) => client.query<{ key_version: number; encryption_scheme: string; extracted_text: string | null }>(
+          "SELECT key_version, encryption_scheme, extracted_text FROM patent.matter_upload_blobs WHERE matter_id = $1",
+          [sampleMatterId],
+        ),
+      );
+      assert.equal(blobAfterRot.rows.length, 1);
+      assert.equal(blobAfterRot.rows[0].key_version, 2);
+      assert.equal(blobAfterRot.rows[0].encryption_scheme, "matter_dek_v1");
+      assert.equal(blobAfterRot.rows[0].extracted_text, null);
+
+      // Zero-erase removes external share file and blocks decryption
+      await fsCustodyB.deleteAllExternalShares(sampleMatterId);
+      assert.equal(await fsCustodyA.getExternalShare(sampleMatterId, 2), null);
+      assert.deepEqual(fs.readdirSync(tmpDir), []);
+      fsCryptoB.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. getDefaultKeyCustody fails closed outside local dev or under production flags
+    const saved = {
+      PATENT_ALLOW_LOCAL_DB: process.env.PATENT_ALLOW_LOCAL_DB,
+      NODE_ENV: process.env.NODE_ENV,
+      VERCEL: process.env.VERCEL,
+      RENDER: process.env.RENDER,
+      PATENT_KEY_CUSTODY_ENDPOINT: process.env.PATENT_KEY_CUSTODY_ENDPOINT,
+    };
+    const restoreEnv = () => {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    };
+    try {
+      delete process.env.PATENT_KEY_CUSTODY_ENDPOINT;
+      delete process.env.PATENT_ALLOW_LOCAL_DB;
+      assert.throws(() => getDefaultKeyCustody(), (err: unknown) => err instanceof CryptoError && err.message === "external_key_custody_required");
+
+      process.env.PATENT_ALLOW_LOCAL_DB = "1";
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+      assert.throws(() => getDefaultKeyCustody(), (err: unknown) => err instanceof CryptoError && err.message === "external_key_custody_required");
+
+      (process.env as Record<string, string | undefined>).NODE_ENV = "test";
+      process.env.VERCEL = "1";
+      assert.throws(() => getDefaultKeyCustody(), (err: unknown) => err instanceof CryptoError && err.message === "external_key_custody_required");
+
+      delete process.env.VERCEL;
+      process.env.RENDER = "true";
+      assert.throws(() => getDefaultKeyCustody(), (err: unknown) => err instanceof CryptoError && err.message === "external_key_custody_required");
+    } finally {
+      restoreEnv();
+    }
   });
 });

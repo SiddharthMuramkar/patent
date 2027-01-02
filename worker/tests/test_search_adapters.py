@@ -94,6 +94,12 @@ class SearchAdaptersTests(unittest.TestCase):
                VALUES (%s, 'personal', 'Synthetic search tenant', %s, %s)""",
             (cls.tenant_id, cls.user_id, cls.user_id),
         )
+        cls.admin.execute(
+            """INSERT INTO patent.tenant_members
+                 (tenant_id, user_id, org_role)
+               VALUES (%s, %s, 'tenant_owner')""",
+            (cls.tenant_id, cls.user_id),
+        )
         for matter_id, title in (
             (cls.matter_unpublished, "Unpublished US matter"),
             (cls.matter_published, "Published US matter"),
@@ -162,16 +168,16 @@ class SearchAdaptersTests(unittest.TestCase):
         approval_id = str(uuid4())
         approved_at = approved_at or NOW
         expires_at = expires_at or (approved_at + timedelta(hours=1))
-        set_search_context(self.search, self.tenant_id)
-        with self.search.cursor() as cur:
+        with self.search.transaction(), self.search.cursor() as cur:
+            set_search_context(self.search, self.tenant_id)
             cur.execute(
                 """INSERT INTO search.search_queries
                      (query_id, tenant_id, matter_id, created_by_user_id, scrubbed_payload,
                       payload_sha256, scrubber_version, status, created_at, expires_at)
-                   VALUES (%s, %s, %s, 'search_worker_test', %s, %s,
+                   VALUES (%s, %s, %s, %s, %s, %s,
                            'search-scrubber-v1', %s, %s, %s)""",
                 (
-                    query_id, self.tenant_id, matter_id, Jsonb(query_payload), query_hash,
+                    query_id, self.tenant_id, matter_id, self.user_id, Jsonb(query_payload), query_hash,
                     query_status, approved_at, approved_at + timedelta(days=90),
                 ),
             )
@@ -181,10 +187,10 @@ class SearchAdaptersTests(unittest.TestCase):
                       payload_approved, endpoint_approved, residency_approved, payload_sha256,
                       endpoint, provider, residency, mode, provider_options, export_clearance,
                       export_checked_at, approved_at, expires_at)
-                   VALUES (%s, %s, %s, %s, 'search_worker_test', true, true, true, %s,
+                   VALUES (%s, %s, %s, %s, %s, true, true, true, %s,
                            %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
-                    approval_id, query_id, self.tenant_id, matter_id, approval_hash,
+                    approval_id, query_id, self.tenant_id, matter_id, self.user_id, approval_hash,
                     endpoint, provider, residency, mode, Jsonb(provider_options or {}),
                     export_clearance, approved_at, approved_at, expires_at,
                 ),

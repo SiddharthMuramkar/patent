@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   authStartPath,
   googleAuthPath,
@@ -95,6 +95,20 @@ export function AuthFolio({
   const [email, setEmail] = useState("");
   const [pending, setPending] = useState<"google" | "email" | null>(null);
 
+  // Reset pending state when restored from browser bfcache (Back button).
+  useEffect(() => {
+    const resetPending = () => setPending(null);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") setPending(null);
+    };
+    window.addEventListener("pageshow", resetPending);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pageshow", resetPending);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   const isSignUp = mode === "sign-up";
   const googleHref = googleAuthPath(job);
   const directAuthKitHref = authStartPath(mode, job);
@@ -125,7 +139,7 @@ export function AuthFolio({
         <a href="/" className={styles.brand} aria-label="Patent Studio home">
           <img src="/studio-mark.svg" alt="" width="36" height="36" />
           <span>
-            Patent<span className={styles.brandAccent}>Studio</span>
+            Patent <span className={styles.brandAccent}>Studio</span>
           </span>
         </a>
         <a href="/" className={styles.backLink}>
@@ -283,9 +297,11 @@ export function AuthFolio({
             </div>
 
             <footer className={styles.paneFooter}>
-              <span>Secured by WorkOS AuthKit · Isolated per-account records</span>
+              <span>Mode A (Solo) & Mode B (Firm) workspaces · Secured by WorkOS AuthKit</span>
               <span>
-                Need help? <a href="mailto:contact@patentxts.online">contact@patentxts.online</a>
+                <a href="/legal/terms">Terms & UPL</a> · <a href="/legal/privacy">Privacy</a> ·{" "}
+                <a href="/legal/security">US ZDR</a> ·{" "}
+                <a href="mailto:contact@patentxts.online">contact@patentxts.online</a>
               </span>
             </footer>
           </div>

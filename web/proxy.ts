@@ -9,6 +9,13 @@ export const config = {
     "/sign-in",
     "/sign-up",
     "/workspace",
+    "/onboarding",
+    "/matters/:path*",
+    "/search",
+    "/docket",
+    "/docket/open/:path*",
+    "/compliance",
+    "/settings/:path*",
     "/public-references",
     "/sign-out",
     "/callback",
@@ -16,7 +23,30 @@ export const config = {
     "/api/:path*",
   ],
 };
-const authPages = new Set(["/", "/sign-in", "/sign-up", "/workspace", "/public-references", "/sign-out"]);
+const authPages = new Set([
+  "/",
+  "/sign-in",
+  "/sign-up",
+  "/workspace",
+  "/onboarding",
+  "/search",
+  "/docket",
+  "/compliance",
+  "/public-references",
+  "/sign-out",
+]);
+
+function isAuthPage(pathname: string): boolean {
+  return (
+    authPages.has(pathname) ||
+    pathname === "/matters" ||
+    pathname.startsWith("/matters/") ||
+    pathname === "/docket/open" ||
+    pathname.startsWith("/docket/open/") ||
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/")
+  );
+}
 
 export async function proxy(request: NextRequest, event: NextFetchEvent) {
   const settings = getWorkosConfig();
@@ -27,7 +57,7 @@ export async function proxy(request: NextRequest, event: NextFetchEvent) {
     if (pageRequest && url.pathname === "/") {
       return NextResponse.rewrite(new URL("/studio-overview", url));
     }
-    if (pageRequest && (authPages.has(url.pathname) || url.pathname === "/sign-in" || url.pathname === "/sign-up")) {
+    if (pageRequest && isAuthPage(url.pathname)) {
       return NextResponse.redirect(new URL("/pilot-status", url), { status: 307, headers: { "cache-control": "private, no-store" } });
     }
     return new NextResponse("Patent Studio isn't open on this address.", {
@@ -41,7 +71,7 @@ export async function proxy(request: NextRequest, event: NextFetchEvent) {
       headers: { "cache-control": "private, no-store" },
     });
   }
-  if (!settings || !authPages.has(url.pathname)) {
+  if (!settings || !isAuthPage(url.pathname)) {
     return NextResponse.next();
   }
   try {

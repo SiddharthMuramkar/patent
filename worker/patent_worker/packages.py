@@ -18,7 +18,7 @@ from typing import Any, Literal
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from . import dual_docx
+from . import dual_docx, drawing_render
 
 PACKAGE_MANIFEST_VERSION = "filing-package-manifest-v1"
 ADAPTER_VERSION = "tier1-package-adapters-v1"
@@ -485,23 +485,6 @@ def build_deterministic_pdf(title: str, pages: list[list[str]]) -> bytes:
         f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
     ).encode("ascii")
     return bytes(out)
-
-
-def build_drawings_1_84_pdf(ir: dual_docx.CanonicalIR) -> bytes:
-    pages: list[list[str]] = []
-    total = max(1, len(ir.drawings))
-    if not ir.drawings:
-        pages.append(["No drawings supplied in this synthetic canonical IR revision."])
-    else:
-        for index, drawing in enumerate(ir.drawings, 1):
-            pages.append(
-                [
-                    f"{drawing.label} — Sheet {index} of {total}",
-                    "37 CFR 1.84 black-and-white portrait drawing sheet placeholder.",
-                    drawing.description or "",
-                ]
-            )
-    return build_deterministic_pdf("Drawings (37 CFR 1.84)", pages)
 
 
 # ---------------------------------------------------------------------------
@@ -1104,7 +1087,10 @@ class BuiltPackage:
 
 def _artifact_meta(name: str, content: bytes) -> dict[str, Any]:
     if name.endswith(".docx"):
-        kind, mime = "filing_clean_docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        kind = "review_redline_docx" if name == "review_redline.docx" else "filing_clean_docx"
+        mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif name.endswith(".tiff"):
+        kind, mime = "drawings_tiff", "image/tiff"
     elif name.endswith(".pdf"):
         kind, mime = "drawings_pdf", "application/pdf"
     elif name.endswith(".ics"):
@@ -1137,6 +1123,7 @@ def build_package(
     now: datetime | str | date,
     parent_ir: dual_docx.CanonicalIR | dict[str, Any] | None = None,
     preflight_converter: Any | None = None,
+    drawings_pdf: bytes | None = None,
 ) -> BuiltPackage:
     if filing_kind not in FILING_KINDS:
         raise PackageBlocked("unsupported_filing_kind")
@@ -1164,11 +1151,28 @@ def build_package(
         "starter_deadlines.json": _canonical_json_bytes(deadline_schedule),
         "starter_deadlines.ics": build_ics(deadline_schedule, model, filing_kind),
     }
+    if dual.redline is not None:
+        artifacts["review_redline.docx"] = dual.redline
     forms = build_forms(model, filing_kind, fee_estimate, gate, entity)
     for name, payload in forms.items():
         artifacts[name] = _canonical_json_bytes(payload)
-    if jurisdiction == "US":
-        artifacts["drawings_1_84.pdf"] = build_drawings_1_84_pdf(model)
+    if model.drawings and drawings_pdf is None:
+        raise PackageBlocked("drawing_artifact_required")
+    if drawings_pdf is not None:
+        violations = drawing_render.validate_pdfa(drawings_pdf, expected_sheets=len(model.drawings))
+        if violations:
+            raise PackageBlocked("drawings_pdfa_invalid", findings=violations)
+        # Persist the real approved drawing bytes, never a text placeholder.
+        name = "drawings_1_84.pdf" if jurisdiction == "US" else "drawings.pdf"
+        artifacts[name] = drawings_pdf
+        convert = preflight_converter or drawing_render.tiff_pages_for_pdf
+        tiff_pages = convert(drawings_pdf, expected_sheets=len(model.drawings))
+        for page_no, tiff in enumerate(tiff_pages, 1):
+            _, bitmap = drawing_render.parse_tiff(tiff)
+            _, violations = drawing_render.preflight_bitmap(bitmap, sheet_number=page_no)
+            if violations:
+                raise PackageBlocked("drawing_tiff_preflight_failed", findings=violations)
+            artifacts[f"drawings/sheet-{page_no:03d}.tiff"] = tiff
     assert_signature_boundary(artifacts)
     artifact_meta = [_artifact_meta(name, content) for name, content in sorted(artifacts.items())]
     ir_hash = dual_docx.ir_revision_hash(model)

@@ -11,7 +11,7 @@ import {
 export const complianceBootstrapVersion = "2026-01";
 export const complianceBootstrapEffectiveAt = "2026-01-01T00:00:00Z";
 export const complianceBootstrapExpiresAt = "2027-12-31T23:59:59Z";
-export const securityContactEmail = "security@patent-studio.example";
+export const securityContactEmail = "contact@patentxts.online";
 
 export const complianceDocumentKeys = [
   "terms",

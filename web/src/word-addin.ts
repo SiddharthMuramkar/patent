@@ -12,6 +12,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
 import type { ReadIdentity, UserIdentity } from "./access";
+import { canonicalDisclosureKG, eligibleNodes } from "./disclosure-kg";
+import { normalizeClaimTree } from "./claim-tree";
 import {
   provisionContext,
   recordAudit,
@@ -561,18 +563,45 @@ export class WordEngineError extends Error {
 
 function resolveWorkerDir(workerDir?: string): string {
   if (workerDir && existsSync(workerDir)) return workerDir;
-  try {
-    const candidate = fileURLToPath(new URL("../../worker/", import.meta.url));
-    if (existsSync(candidate)) return candidate;
-  } catch {
-    // fall through to cwd resolution
-  }
-  const fallback = path.resolve(process.cwd(), "../worker");
-  if (existsSync(fallback)) return fallback;
+  const fromEnv = process.env.PATENT_WORKER_DIR?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const parentCandidate = path.resolve(process.cwd(), "../worker");
+  if (existsSync(parentCandidate)) return parentCandidate;
   return path.resolve(process.cwd(), "worker");
 }
 
+async function invokeWordAddinRpc(request: unknown, timeoutMs: number): Promise<Record<string, unknown>> {
+  const rpcUrl = process.env.PATENT_WORKER_RPC_URL?.trim();
+  if (!rpcUrl) throw new Error("word_engine_rpc_unconfigured");
+  const endpoint = `${rpcUrl.replace(/\/+$/, "")}/internal/word-addin`;
+  const headersObj: Record<string, string> = { "content-type": "application/json" };
+  const secret = process.env.PATENT_WORKER_RPC_SECRET?.trim();
+  if (secret) headersObj["x-worker-secret"] = secret;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: headersObj,
+      body: JSON.stringify(request),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error("word_engine_rpc_failed");
+    const parsed: unknown = await res.json();
+    if (!isRecord(parsed)) throw new Error("word_engine_invalid_output");
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function runPythonWordAddin(request: unknown, options: { workerDir?: string; timeoutMs?: number } = {}): Promise<Record<string, unknown>> {
+  if (process.env.PATENT_WORKER_RPC_URL?.trim()) {
+    return invokeWordAddinRpc(request, options.timeoutMs ?? 30_000);
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production") {
+    return Promise.reject(new Error("word_engine_rpc_required_in_production"));
+  }
   const workerDir = resolveWorkerDir(options.workerDir);
   const pythonOverride = process.env.PATENT_WORD_PYTHON?.trim();
   const venvPython = path.join(workerDir, ".venv", "bin", "python");
@@ -1061,6 +1090,77 @@ function serializeResolutionMap(value: unknown): ResolutionMap {
   return value as ResolutionMap;
 }
 
+async function studioWordSpec(client: PoolClient, matterId: string): Promise<WordSpecInput | null> {
+  const result = await client.query<{
+    title: string; assembly: Record<string, unknown>; claim_tree: unknown;
+    document: Record<string, unknown> | null;
+  }>(`SELECT m.title, sr.assembly, cr.claim_tree, kg.document
+      FROM patent.matters m
+      JOIN LATERAL (SELECT * FROM patent.spec_revisions WHERE matter_id = m.matter_id ORDER BY created_seq DESC LIMIT 1) sr ON true
+      JOIN patent.claim_revisions cr ON cr.revision_id = sr.claim_revision_id AND cr.is_frozen
+      LEFT JOIN patent.kg_export_state ks ON ks.matter_id = m.matter_id
+      LEFT JOIN patent.kg_revisions kg ON kg.revision_id = ks.current_revision_id
+     WHERE m.matter_id = $1`, [matterId]);
+  const row = result.rows[0];
+  if (!row || !row.document || !Array.isArray(row.assembly.sections)) return null;
+  const tree = normalizeClaimTree(row.claim_tree);
+  const kg = canonicalDisclosureKG(row.document).kg;
+  const nodes = new Map(eligibleNodes(kg).map((node) => [node.id, node]));
+  const sources = new Map(kg.sources.map((source) => [source.sourceId, source]));
+  const claims = tree.claims.map((claim) => ({ number: claim.number, text: claim.text, elements: claim.elements.map((element, index) => ({ number: index + 1, text: element.text })) }));
+  const description: NonNullable<WordSpecInput["description"]> = [];
+  const abstract: NonNullable<WordSpecInput["abstract"]> = [];
+  const provenance: NonNullable<WordSpecInput["provenance"]> = [];
+  let sequence = 0;
+  for (const section of row.assembly.sections) {
+    if (!isRecord(section) || !Array.isArray(section.paragraphs)) continue;
+    const slotKey = typeof section.slotId === "string" ? section.slotId : undefined;
+    for (const paragraph of section.paragraphs) {
+      if (!isRecord(paragraph) || typeof paragraph.text !== "string" || !paragraph.text.trim()) continue;
+      const id = `P.${String(++sequence).padStart(4, "0")}`;
+      const refs = Array.isArray(paragraph.evidenceRefs) ? paragraph.evidenceRefs.filter((ref): ref is string => typeof ref === "string" && nodes.has(ref)) : [];
+      if (section.kind === "abstract") abstract.push({ id, text: paragraph.text, slotKey });
+      else {
+        const linked = tree.claims.flatMap((claim) => claim.elements.flatMap((element, index) =>
+          element.kgNodeIds.some((ref) => refs.includes(ref)) ? [{ claim: `CL.${claim.number}`, element: `C${claim.number}.E${index + 1}` }] : []));
+        description.push({ id, text: paragraph.text, slotKey, grounding: [...new Set(linked.map((link) => link.element))], claimRefs: [...new Set(linked.map((link) => link.claim))] });
+      }
+      for (const ref of new Set(refs)) {
+        const node = nodes.get(ref)!;
+        const source = node.anchor && sources.get(node.anchor.sourceId);
+        const quote = node.anchor?.kind === "text" && source?.contentText
+          ? source.contentText.slice(node.anchor.start, node.anchor.end) : node.description;
+        if (!quote.trim()) continue;
+        provenance.push({ anchorTag: id, sourceRef: source?.sourceId ?? ref, kgNodeId: ref, quote: quote.slice(0, 4000), eligible: true });
+      }
+    }
+  }
+  if (!description.length || !claims.length) return null;
+  return { title: row.title, description, abstract, claims, provenance };
+}
+
+async function enqueueWordVerification(client: PoolClient, context: TenantContext, matterId: string, wordRevisionId: string, createdAt: Date) {
+  const payload = JSON.stringify({ wordRevisionId, actorUserId: context.userId });
+  await client.query("SAVEPOINT word_verify_enqueue");
+  try {
+    await client.query(
+      "SELECT * FROM patent.enqueue_workflow_command($1, $2, $3, 'word_addin_sync', 1, 'patent-worker-v1', $4::jsonb, $5, $6)",
+      [context.tenantId, matterId, wordRevisionId, payload, Buffer.byteLength(payload), createdAt.toISOString()],
+    );
+    await client.query("RELEASE SAVEPOINT word_verify_enqueue");
+  } catch (error) {
+    await client.query("ROLLBACK TO SAVEPOINT word_verify_enqueue");
+    await client.query("RELEASE SAVEPOINT word_verify_enqueue");
+    if (isRecord(error) && error.code === "55000") {
+      // Another workflow command is already active on this matter; the revision is
+      // already recorded as 'queued' in patent.word_addin_verification_queue and
+      // will be drained by _workflow_word_addin_sync.
+      return;
+    }
+    throw error;
+  }
+}
+
 export function makeWordAddinOperations(pool: Pool, readIdentity: ReadIdentity, options: WordAddinOptions = {}) {
   const now = options.now ?? (() => new Date());
   const engine = options.engine ?? createPythonWordEngine({ workerDir: options.workerDir });
@@ -1539,7 +1639,14 @@ export function makeWordAddinOperations(pool: Pool, readIdentity: ReadIdentity, 
           const memberResult = await requireMatterMembership(client, matterId, context, at);
           if ("denied" in memberResult) return memberResult.denied;
           const membership = memberResult.membership;
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`word-baseline:${matterId}`]);
           const head = await loadHead(client, context.tenantId, matterId);
+          if (body.fromStudioDraft === true && !head && !baseRevisionInput) {
+            const source = await studioWordSpec(client, matterId);
+            if (!source) return wordFailure(409, "STUDIO_DRAFT_REQUIRED", { message: "Generate a grounded Studio draft from frozen claims first." });
+            built = buildCanonicalSpec(source);
+          }
+          if (body.fromStudioDraft === true && head) return wordFailure(409, "WORD_REVIEW_ALREADY_STARTED", { message: "Use the latest Word review revision to continue the existing review." });
           let baseRevisionId: string;
           let baseSpec: CanonicalSpec;
           let baseIrHash: string;
@@ -2038,6 +2145,7 @@ export function makeWordAddinOperations(pool: Pool, readIdentity: ReadIdentity, 
               JSON.stringify(engineResult.impactedSlots), at.toISOString(),
             ],
           );
+          await enqueueWordVerification(client, context, session.matterId, newRevisionId, at);
           const commentCount = await persistRawComments(client, {
             tenantId: context.tenantId,
             matterId: session.matterId,
@@ -2271,6 +2379,7 @@ export function makeWordAddinOperations(pool: Pool, readIdentity: ReadIdentity, 
               JSON.stringify(engineResult.impactedSlots), at.toISOString(),
             ],
           );
+          await enqueueWordVerification(client, context, session.matterId, newRevisionId, at);
           const commentCount = await persistRawComments(client, {
             tenantId: context.tenantId,
             matterId: session.matterId,

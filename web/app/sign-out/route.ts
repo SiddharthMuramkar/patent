@@ -10,4 +10,8 @@ export async function POST(request: NextRequest) {
     return new Response("Sign out from Patent Studio.", { status: 403, headers });
   }
   await signOut({ returnTo: config.origin });
+  return new Response(null, {
+    status: 303,
+    headers: { ...headers, location: config.origin },
+  });
 }

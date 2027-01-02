@@ -1,10 +1,16 @@
-# Synthetic inference gate
+# Inference Modes & Audited ZDR Gate
 
-The worker defaults to scripted drafting. Never put an inference key on Vercel, in an env group shared with previews, in local files, or in Git. This gate authorizes **synthetic input only**. A project label or user attestation is not proof that text is fictional.
+Patent Studio supports three explicit, auditable drafting engine modes (controlled via `PATENT_LLM_PROVIDER` and transparently badged in the top runtime bar of every workspace screen):
 
-## Before enabling
+1. **`vercel_gateway` (US Audited ZDR)** — Routes drafting (`anthropic/claude-sonnet-4.5` / `anthropic/claude-opus-4.5`) and cross-family two-judge verification (`openai/gpt-4.1-mini` / `openai/gpt-4.1`) through US-pinned Vercel AI Gateway Standard Audited ZDR (`https://us.ai-gateway.vercel.sh/v1/chat/completions`) with pre-call catalog `has_zdr=true` checks and spend reservations. Requires `VERCEL_AI_GATEWAY_API_KEY`.
+2. **`openrouter` (Audited ZDR)** — Routes drafting and cross-family two-judge verification through OpenRouter (`https://openrouter.ai/api/v1/chat/completions`) with `zdr: true`, `data_collection: "deny"`, `allow_fallbacks: false`, and strict JSON Schema outputs. Requires `PATENT_OPENROUTER_API_KEY`.
+3. **`synthetic` (Synthetic Demo Mode)** — Explicitly badged deterministic local engine making zero outbound network calls, strictly grounded in eligible Disclosure KG nodes and verbatim claims. Never silently substitutes when an explicit live provider is configured without its API key.
 
-1. Stop the old worker, apply migrations through `021_frozen_drafting.sql` in order as `patent_schema`, then deploy compatible web and worker builds. The migrations do not grant live approval.
+For the legacy single-project pilot workflow (`patent.jobs`), the worker defaults to scripted drafting. Never put an inference key on Vercel, in an env group shared with previews, in local files, or in Git. The legacy gate authorizes **synthetic input only**. A project label or user attestation is not proof that text is fictional.
+
+## Before enabling (Legacy Pilot Gate)
+
+1. Stop the old worker, apply all migrations through `031_unification_and_hardening.sql` via `node db/migrate.mjs --bootstrap --verify-roles`, then deploy compatible web and worker builds. The migrations do not grant live approval.
 2. Recheck the [published model endpoint list](https://openrouter.ai/api/v1/models/anthropic/claude-haiku-4.5/endpoints) and [ZDR inventory](https://openrouter.ai/api/v1/endpoints/zdr). This binary pins model `anthropic/claude-haiku-4.5`, dated mapping `anthropic/claude-4.5-haiku-20251001`, and **`amazon-bedrock/global`** (not the broader provider slug). Verify strict native structured outputs and no Safety Retention or implicit caching for that exact endpoint. Bedrock Global is not a processing-location guarantee.
 3. In the dedicated OpenRouter workspace, verify the current spending cap, model and provider guardrail and its assignment to the new scoped key. Confirm Anthropic ZDR enforcement, **ZDR only** wherever Safety Retention choices apply, data collection denied, no BYOK/private endpoint or routing preset, and optional [Input/Output Logging](https://openrouter.ai/docs/guides/features/input-output-logging), [Broadcast](https://openrouter.ai/docs/guides/features/broadcast) and data-use opt-ins off. No response or prompt caching. Keep account/key controls in place alongside the wire pin.
 4. In private owner records, save the dated settings and endpoint evidence, explicit route approval, and separately recorded explicit synthetic sharing opt-in for the exact project. Associate these records with the route row UUID. Approval does not come from deploying, paying for credits, or creating a key.

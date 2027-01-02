@@ -938,12 +938,31 @@ test("dual-mode tenancy, RLS ethical walls, guests, handoff, credentials & UPL g
     );
     assert.deepEqual(movedUpload.rows, [{ tenant_id: firmBody.tenantId, filename: "transfer-synthetic.txt" }]);
     const movedMember = await adminDb.query(
-      "SELECT tenant_id, user_id, role, is_external_guest FROM patent.matter_members WHERE matter_id = $1",
+      "SELECT tenant_id, user_id, role, is_external_guest FROM patent.matter_members WHERE matter_id = $1 AND revoked_at IS NULL",
       [transferMatterId],
     );
     assert.deepEqual(movedMember.rows, [{
       tenant_id: firmBody.tenantId, user_id: firmPractitioner.id, role: "matter_lead", is_external_guest: false,
     }]);
+    // Prior source/guest rows are preserved strictly as revoked for FK integrity and hidden via RLS/API.
+    const revokedMembers = await adminDb.query(
+      "SELECT tenant_id, revoke_reason FROM patent.matter_members WHERE matter_id = $1 AND revoked_at IS NOT NULL",
+      [transferMatterId],
+    );
+    assert.ok(revokedMembers.rows.length >= 1);
+    assert.ok(revokedMembers.rows.every((row) => row.revoke_reason === "transferred"));
+    const oldTenantVisible = await withRuntimeRole(web, { tenantId: state.personalTenantId!, userId: inventor.id, now: now() }, async (client) => {
+      const activeMembers = await client.query(
+        "SELECT matter_id FROM patent.matter_members WHERE matter_id = $1 AND revoked_at IS NULL",
+        [transferMatterId],
+      );
+      const matters = await client.query(
+        "SELECT matter_id FROM patent.matters WHERE matter_id = $1",
+        [transferMatterId],
+      );
+      return activeMembers.rows.length + matters.rows.length;
+    });
+    assert.equal(oldTenantVisible, 0);
     const transferHandoffRow = await adminDb.query(
       "SELECT status, decision_mode, decided_by_user_id FROM patent.matter_handoffs WHERE handoff_id = $1",
       [transferHandoff.handoffId],

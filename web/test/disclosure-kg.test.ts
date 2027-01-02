@@ -349,6 +349,28 @@ test("provenance-gated Disclosure KG, gap interview, HITL DB ops and KG-edit inv
     const confirmedBody = await confirmed.json();
     assert.equal(confirmedBody.advanced, true);
     assert.ok(confirmedBody.exitState.blockedSlots.includes("background"));
+    // A new interview can actually satisfy compound mandatory questions without fabricating evidence.
+    const secondMatter = await asUser(inventor, () => tenancy.createMatter({ title: "Structured interview" }));
+    const secondMatterId = (await secondMatter.json()).matterId;
+    assert.equal((await asUser(inventor, () => disclosure.createRevision(secondMatterId, { kg: minimalKg }))).status, 201);
+    const opened = await (await asUser(inventor, () => disclosure.startInterview(secondMatterId, { questionBudget: 8 }))).json();
+    const complete = await asUser(inventor, () => disclosure.answerInterview(secondMatterId, opened.sessionId, {
+      answers: [
+        { checklistKey: "problem_field", parts: { problem: "objects accumulate at the inlet", field: "mechanical sorting" } },
+        { checklistKey: "sequence", parts: { firstStep: "feed objects onto the tray", nextStep: "move the tray to the exit" } },
+        { checklistKey: "architecture_data_flow", parts: { component: "mechanical controller", dataFlow: "a linkage transfers movement to the tray" } },
+        { checklistKey: "worked_embodiment", text: "connect the linkage and move one object through the tray" },
+        { checklistKey: "technical_effect", text: "objects travel individually through the tray" },
+      ],
+      hypothesisDecisions: [{ hypothesisId: "HYP0002", decision: "reject", reason: "unsupported" }],
+    }));
+    assert.equal(complete.status, 200);
+    const completed = await complete.json();
+    assert.equal(completed.status, "ready_to_advance", JSON.stringify(completed));
+    const restored = await (await asUser(inventor, () => disclosure.getState(secondMatterId))).json();
+    assert.equal(restored.interview.sessionId, opened.sessionId);
+    assert.ok(restored.document.edges.some((edge: any) => edge.type === "PRECEDES"));
+    assert.equal((await asUser(inventor, () => disclosure.confirmAdvance(secondMatterId, opened.sessionId))).status, 200);
     const auditTypes = await adminDb.query("SELECT DISTINCT event_type FROM patent.kg_audit_events WHERE matter_id = $1", [matterId]);
     const eventTypes = auditTypes.rows.map((row) => row.event_type);
     for (const expected of ["interview_awaiting_human", "coverage_gap_opened", "coverage_gap_waived", "interview_advanced", "hypothesis_accepted"]) {

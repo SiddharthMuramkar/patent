@@ -38,7 +38,7 @@ DEFAULT_TOKENS = {
     "unverified": "synthetic-unverified",
     "blocked": "synthetic-blocked",
 }
-BLOCKED_MODELS = ("claude-opus-5.6", "claude-fable-5.2")
+BLOCKED_MODELS = ("anthropic/claude-opus-4.5", "claude-opus-5.6", "claude-fable-5.2")
 FORBIDDEN_PROVIDERS = ("azure", "claudeaws", "baseten", "modal")
 DRAIN_LIMIT_SECONDS = 900
 
@@ -247,8 +247,8 @@ class LocalSyntheticServer:
                         200,
                         {
                             "data": [
-                                {"id": "gpt-6.1-sol", "has_zdr": True, "provider": "openai", "inference_region": "us"},
-                                {"id": "claude-opus-5.6", "has_zdr": False, "provider": "anthropic", "inference_region": "us"},
+                                {"id": "openai/gpt-4.1-mini", "has_zdr": True, "provider": "openai", "inference_region": "us"},
+                                {"id": "anthropic/claude-opus-4.5", "has_zdr": False, "provider": "anthropic", "inference_region": "us"},
                             ]
                         },
                         {"x-vercel-ai-gateway-zdr": "standard-audited", "x-vercel-ai-gateway-region": "us"},
@@ -719,9 +719,115 @@ def run_hosted_release_check(
     return report
 
 
+def run_studio_surface_check(
+    base_url: str,
+    *,
+    timeout: float = 15.0,
+    transport: httpx.BaseTransport | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> dict[str, Any]:
+    """Verify real Patent Studio HTTP boundaries (health, runtime, /privacy 308, unauth 401)."""
+    started = utc_now(clock)
+    checks: list[dict[str, Any]] = []
+    origin = base_url.rstrip("/")
+
+    def add_check(name: str, passed: bool, **detail: Any) -> None:
+        checks.append({"name": name, "status": "passed" if passed else "failed", **detail})
+
+    with httpx.Client(transport=transport, timeout=timeout, follow_redirects=False) as client:
+        try:
+            h = client.get(f"{origin}/api/health")
+            h_json = h.json() if h.status_code == 200 else {}
+            add_check("studio_api_health", h.status_code == 200 and (h_json.get("status") == "ok" or h_json.get("ok") is True))
+        except (httpx.HTTPError, ValueError):
+            add_check("studio_api_health", False, code="transport_error")
+        try:
+            rt = client.get(f"{origin}/api/runtime/status")
+            rt_json = rt.json() if rt.status_code == 200 else {}
+            add_check(
+                "studio_runtime_status_badged",
+                rt.status_code == 200 and rt_json.get("engineMode") in ("vercel_gateway_zdr", "openrouter_zdr", "synthetic_demo"),
+                engineMode=rt_json.get("engineMode"),
+            )
+        except (httpx.HTTPError, ValueError):
+            add_check("studio_runtime_status_badged", False, code="transport_error")
+        try:
+            priv = client.get(f"{origin}/privacy")
+            add_check(
+                "studio_privacy_308_redirect",
+                priv.status_code == 308 and str(priv.headers.get("location", "")).endswith("/legal/privacy"),
+            )
+        except httpx.HTTPError:
+            add_check("studio_privacy_308_redirect", False, code="transport_error")
+        try:
+            unauth = client.get(f"{origin}/api/tenancy/context")
+            add_check("studio_tenancy_unauth_401", unauth.status_code == 401)
+        except httpx.HTTPError:
+            add_check("studio_tenancy_unauth_401", False, code="transport_error")
+        try:
+            csrf = client.post(
+                f"{origin}/api/tenancy/matters",
+                headers={"content-type": "application/json", "origin": "https://evil.invalid"},
+                json={"title": "csrf-probe"},
+            )
+            add_check("studio_cross_origin_csrf_403", csrf.status_code == 403)
+        except httpx.HTTPError:
+            add_check("studio_cross_origin_csrf_403", False, code="transport_error")
+
+    finished = utc_now(clock)
+    passed = all(c["status"] == "passed" for c in checks)
+    report = {
+        "runbook": RUNBOOK_NAME,
+        "version": REPORT_VERSION,
+        "suiteVersion": SUITE_VERSION,
+        "target": "studio",
+        "environment": "studio",
+        "syntheticOnly": True,
+        "startedAt": started.isoformat(),
+        "finishedAt": finished.isoformat(),
+        "status": "passed" if passed else "failed",
+        "checks": checks,
+        "metrics": {
+            "checkCount": len(checks),
+            "passedChecks": sum(1 for c in checks if c["status"] == "passed"),
+            "failedChecks": sum(1 for c in checks if c["status"] == "failed"),
+        },
+    }
+    assert_content_free(report, [origin])
+    return report
+
+
+def run_local_studio_journey() -> dict[str, Any]:
+    """Run real browser journeys using an isolated database and actual web/worker processes."""
+    started = utc_now()
+    root = Path(__file__).resolve().parents[1]
+    command = ["npm", "--prefix", str(root / "web"), "run", "test:e2e"]
+    try:
+        result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=900)
+        passed = result.returncode == 0
+        detail = {"exitCode": result.returncode}
+    except subprocess.TimeoutExpired:
+        passed = False
+        detail = {"code": "journey_timeout"}
+    except OSError:
+        passed = False
+        detail = {"code": "journey_start_failed"}
+    return {
+        "runbook": RUNBOOK_NAME,
+        "version": REPORT_VERSION,
+        "target": "local",
+        "evidenceKind": "real_local_studio_journey",
+        "syntheticOnly": True,
+        "startedAt": started.isoformat(),
+        "finishedAt": utc_now().isoformat(),
+        "status": "passed" if passed else "failed",
+        "checks": [{"name": "playwright_studio_journeys", "status": "passed" if passed else "failed", **detail}],
+    }
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Automated hosted release verification suite (100% synthetic).")
-    parser.add_argument("--target", choices=("local", "staging", "hosted"), default="local")
+    parser.add_argument("--target", choices=("local", "staging", "hosted", "studio", "fixture"), default="local")
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--gateway-base-url", default=None)
     parser.add_argument("--environment", default=None)
@@ -736,8 +842,27 @@ def main(argv: list[str] | None = None) -> int:
     if not args.synthetic_only:
         print(json.dumps({"error": "real_data_forbidden", "runbook": RUNBOOK_NAME}), file=sys.stderr)
         return 2
+    if args.target == "local":
+        report = run_local_studio_journey()
+        print(json.dumps(report, sort_keys=True))
+        return 0 if report["status"] == "passed" else 1
+    if args.target in ("studio", "staging", "hosted"):
+        if not args.base_url:
+            print(json.dumps({"error": "base_url_required", "runbook": RUNBOOK_NAME}), file=sys.stderr)
+            return 2
+        if args.target != "studio":
+            try:
+                validate_release_config(ReleaseCheckConfig(target=args.target, base_url=args.base_url))
+            except ReleaseCheckError as error:
+                print(json.dumps({"error": error.code, "runbook": RUNBOOK_NAME}), file=sys.stderr)
+                return 2
+        report = run_studio_surface_check(args.base_url, timeout=args.timeout)
+        report["evidenceKind"] = "public_http_smoke"
+        report["target"] = args.target
+        print(json.dumps(report, sort_keys=True))
+        return 0 if report["status"] == "passed" else 1
     config = ReleaseCheckConfig(
-        target=args.target,
+        target="local",
         base_url=args.base_url,
         gateway_base_url=args.gateway_base_url,
         environment=args.environment or args.target,
@@ -750,6 +875,8 @@ def main(argv: list[str] | None = None) -> int:
     except (ReleaseCheckError, ContentLeak) as error:
         print(json.dumps({"error": str(error).split(":")[0], "runbook": RUNBOOK_NAME}), file=sys.stderr)
         return 2 if isinstance(error, ReleaseCheckError) and "required" in str(error) else 1
+    report["evidenceKind"] = "isolated_fixture_simulation"
+    report["target"] = "fixture"
     print(json.dumps(report, sort_keys=True))
     return 0 if report["status"] == "passed" else 1
 

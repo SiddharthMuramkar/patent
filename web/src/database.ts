@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
+import { isLocalDevAllowed } from "./api-guard";
 import type { EvidenceCommand, EvidenceFollowUp } from "./evidence-followup";
 import type { Intake } from "./intake";
 import type { DraftReview } from "./draft-review";
@@ -151,10 +152,39 @@ export function makePostgresJobStore(pool: Pool, profile = readDraftProfile()): 
   };
 }
 
+function resolvePoolMax(): number {
+  const raw = process.env.PATENT_WEB_DB_POOL_MAX?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return 8;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return 8;
+  return Math.max(1, Math.min(20, parsed));
+}
+
 let webPool: Pool | undefined;
 export function getWebDatabasePool(): Pool {
   if (webPool) return webPool;
   const url = new URL(process.env.PATENT_WEB_DATABASE_URL ?? "");
+  const isLocalHost = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  const max = resolvePoolMax();
+  if (isLocalDevAllowed() && isLocalHost) {
+    if ((url.protocol !== "postgresql:" && url.protocol !== "postgres:") || !url.username) {
+      throw new Error("invalid_web_database_config");
+    }
+    const sslmode = url.searchParams.get("sslmode");
+    const useSsl = sslmode === "require" || sslmode === "verify-full";
+    url.search = "";
+    const pool = new Pool({
+      connectionString: url.toString(),
+      ...(useSsl ? { ssl: { rejectUnauthorized: sslmode === "verify-full", servername: url.hostname } } : {}),
+      max,
+      connectionTimeoutMillis: 5_000,
+      query_timeout: 10_000,
+      idleTimeoutMillis: 20_000,
+    });
+    pool.on("error", () => process.stderr.write("web.database_idle_connection_failed\n"));
+    webPool = pool;
+    return pool;
+  }
   if (url.protocol !== "postgresql:" || url.username !== "patent_web" || !url.password ||
       !url.hostname.endsWith(".neon.tech") || !url.hostname.includes("-pooler.") ||
       url.searchParams.get("sslmode") !== "verify-full") {
@@ -166,7 +196,7 @@ export function getWebDatabasePool(): Pool {
     connectionString: url.toString(),
     ssl: { rejectUnauthorized: true, servername: url.hostname },
     enableChannelBinding: true,
-    max: 3,
+    max,
     connectionTimeoutMillis: 5_000,
     query_timeout: 10_000,
     idleTimeoutMillis: 20_000,

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://appsforoffice.microsoft.com; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'" />
+    <title>Connect Patent Studio to Word</title>
+    <link rel="stylesheet" href="taskpane.css" />
+  </head>
+  <body>
+    <h1>Connect to Patent Studio</h1>
+    <p id="connect-status" role="status">Checking your account…</p>
+    <button id="connect-sign-in" hidden type="button">Sign in to Patent Studio</button>
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <script src="connect.js"></script>
+  </body>
+</html>

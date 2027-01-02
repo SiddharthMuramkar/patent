@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { jsonError, readJsonBody } from "../../../src/api-guard";
 import { getWebDatabasePool } from "../../../src/database";
 import { makeReleaseGateOperations } from "../../../src/release-gate";
 import { getWorkosConfig } from "../../../src/workos-config";
@@ -11,13 +12,16 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const body = await request.json().catch(() => null);
-  const record = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
-  const action = typeof record.action === "string" ? record.action : "";
   return withWorkosRequest(request, getWorkosConfig(), async (identity) => {
+    if (!await identity()) return jsonError(401, "UNAUTHENTICATED", "Sign in to continue.");
+    const parsed = await readJsonBody<unknown>(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.value;
+    const record = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    const action = typeof record.action === "string" ? record.action : "";
     const ops = makeReleaseGateOperations(getWebDatabasePool(), identity);
     if (action === "verify_zdr") {
-      return ops.verifyZdrAndRecord(record);
+      return ops.verifyZdrAndRecord();
     }
     if (action === "set_enabled") {
       return ops.setEnabled(record);

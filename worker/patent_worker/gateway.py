@@ -42,6 +42,7 @@ GATEWAY_BASE_URL = "https://us.ai-gateway.vercel.sh/v1"
 GATEWAY_URL = f"{GATEWAY_BASE_URL}/chat/completions"
 ANTHROPIC_PROVIDERS = ["anthropic", "vertexAnthropic", "bedrock"]
 OPENAI_PROVIDERS = ["openai"]
+GOOGLE_PROVIDERS = ["vertex"]
 BLOCKED_MODELS = frozenset({
     "anthropic/claude-opus-5.6",
     "anthropic/claude-fable-5.2",
@@ -100,7 +101,7 @@ CIRCUIT_COOLDOWN_SECONDS = 120
 CIRCUIT_CONSECUTIVE_FAILURES = 10
 CIRCUIT_RATE_LIMIT_COUNT = 5
 CIRCUIT_RATE_LIMIT_WINDOW_SECONDS = 60
-DEFAULT_PRICING_VERSION = "gateway-us-zdr-v1"
+DEFAULT_PRICING_VERSION = "gateway-us-zdr-v2"
 
 
 class GatewayError(Exception):
@@ -156,7 +157,8 @@ def _stage(
     temperature: float,
     budget_group: str | None = None,
 ) -> StageConfig:
-    allowlist = ANTHROPIC_PROVIDERS if model.startswith("anthropic/") else OPENAI_PROVIDERS
+    allowlist = (ANTHROPIC_PROVIDERS if model.startswith("anthropic/") else
+                 GOOGLE_PROVIDERS if model.startswith("google/") else OPENAI_PROVIDERS)
     group = budget_group or ("verification" if stage in ("structured_verify", "reasoned_verify") else stage)
     return StageConfig(
         stage=stage,
@@ -173,18 +175,18 @@ def _stage(
 
 STAGE_MATRIX: dict[str, dict[str, StageConfig]] = {
     "lean": {
-        "extract": _stage("extract", "lean", "anthropic/claude-haiku-5.5", "low", 8000, 0.0),
-        "interview_draft": _stage("interview_draft", "lean", "anthropic/claude-sonnet-5.6", "high", 16000, 0.0),
-        "trajectory_guard": _stage("trajectory_guard", "lean", "anthropic/claude-haiku-5.5", "low", 4000, 0.0),
-        "structured_verify": _stage("structured_verify", "lean", "openai/gpt-6.1-sol", "medium", 6000, 0.0),
-        "reasoned_verify": _stage("reasoned_verify", "lean", "openai/gpt-6.1-sol", "high", 12000, 0.0),
+        "extract": _stage("extract", "lean", "anthropic/claude-haiku-4.5", "low", 8000, 0.0),
+        "interview_draft": _stage("interview_draft", "lean", "anthropic/claude-sonnet-4.5", "high", 16000, 0.0),
+        "trajectory_guard": _stage("trajectory_guard", "lean", "anthropic/claude-haiku-4.5", "low", 4000, 0.0),
+        "structured_verify": _stage("structured_verify", "lean", "openai/gpt-4.1-mini", "medium", 6000, 0.0),
+        "reasoned_verify": _stage("reasoned_verify", "lean", "google/gemini-2.5-pro", "high", 12000, 0.0),
     },
     "heavy": {
-        "extract": _stage("extract", "heavy", "anthropic/claude-sonnet-5.6", "low", 8000, 0.0),
-        "interview_draft": _stage("interview_draft", "heavy", "anthropic/claude-opus-4.6", "high", 16000, 0.0),
-        "trajectory_guard": _stage("trajectory_guard", "heavy", "openai/gpt-6.1-sol", "medium", 4000, 0.0),
-        "structured_verify": _stage("structured_verify", "heavy", "openai/gpt-6-astra", "medium", 6000, 0.0),
-        "reasoned_verify": _stage("reasoned_verify", "heavy", "openai/gpt-6-astra", "high", 12000, 0.0),
+        "extract": _stage("extract", "heavy", "anthropic/claude-sonnet-4.5", "low", 8000, 0.0),
+        "interview_draft": _stage("interview_draft", "heavy", "anthropic/claude-opus-4.5", "high", 16000, 0.0),
+        "trajectory_guard": _stage("trajectory_guard", "heavy", "openai/gpt-4.1-mini", "medium", 4000, 0.0),
+        "structured_verify": _stage("structured_verify", "heavy", "openai/gpt-4.1", "medium", 6000, 0.0),
+        "reasoned_verify": _stage("reasoned_verify", "heavy", "google/gemini-2.5-pro", "high", 12000, 0.0),
     },
 }
 
@@ -217,7 +219,8 @@ def assert_provider_allowed(model: str, provider: str) -> None:
         raise GatewayPolicyError("provider_not_us_zdr", 400, {"model": model, "provider": provider})
     if model.startswith("openai/") and provider == "bedrock":
         raise GatewayPolicyError("openai_bedrock_blocked", 400, {"model": model, "provider": provider})
-    allowlist = ANTHROPIC_PROVIDERS if model.startswith("anthropic/") else OPENAI_PROVIDERS
+    allowlist = (ANTHROPIC_PROVIDERS if model.startswith("anthropic/") else
+                 GOOGLE_PROVIDERS if model.startswith("google/") else OPENAI_PROVIDERS)
     if provider not in allowlist:
         raise GatewayPolicyError("provider_not_allowlisted", 400, {"model": model, "provider": provider})
 
@@ -236,18 +239,18 @@ def _provider_meta(*, hq: str = "US", has_zdr: bool = True, audited: bool = True
 
 
 def default_gateway_catalog() -> dict[str, Any]:
-    """Synthetic catalog matching the verified Vercel Gateway Standard ZDR metadata."""
+    """Verified US Audited ZDR catalog for real Anthropic & OpenAI models."""
     models: dict[str, Any] = {}
     for model, providers in {
-        "anthropic/claude-haiku-5.5": ANTHROPIC_PROVIDERS,
-        "anthropic/claude-sonnet-5.6": ANTHROPIC_PROVIDERS,
-        "anthropic/claude-opus-4.6": ANTHROPIC_PROVIDERS,
+        "anthropic/claude-haiku-4.5": ANTHROPIC_PROVIDERS,
+        "anthropic/claude-sonnet-4.5": ANTHROPIC_PROVIDERS,
+        "anthropic/claude-opus-4.5": ANTHROPIC_PROVIDERS,
     }.items():
         models[model] = {
             "has_zdr": True, "has_audited_zdr": True, "has_no_training": True,
             "providers": {provider: _provider_meta() for provider in providers},
         }
-    models["openai/gpt-6.1-sol"] = {
+    models["openai/gpt-4.1-mini"] = {
         "has_zdr": True, "has_audited_zdr": True, "has_no_training": True,
         "providers": {
             "openai": _provider_meta(),
@@ -255,13 +258,17 @@ def default_gateway_catalog() -> dict[str, Any]:
             "bedrock": _provider_meta(has_zdr=False, audited=False, us_regions=False, structured_outputs=True),
         },
     }
-    models["openai/gpt-6-astra"] = {
+    models["openai/gpt-4.1"] = {
         "has_zdr": True, "has_audited_zdr": True, "has_no_training": True,
         "providers": {
             "openai": _provider_meta(),
             "azure": _provider_meta(us_regions=False),
             "bedrock": _provider_meta(has_zdr=False, audited=False, us_regions=False, structured_outputs=False),
         },
+    }
+    models["google/gemini-2.5-pro"] = {
+        "has_zdr": True, "has_audited_zdr": True, "has_no_training": True,
+        "providers": {provider: _provider_meta() for provider in GOOGLE_PROVIDERS},
     }
     for blocked in BLOCKED_MODELS:
         models[blocked] = {
@@ -1766,7 +1773,9 @@ class GatewayClient:
         retry_policy: RetryPolicy | None = None,
         jitter: Callable[[], float] | None = None,
         on_delayed_command: Callable[[datetime, float], Any] | None = None,
+        authorization_check: Callable[[StageConfig], None] | None = None,
     ):
+        self.authorization_check = authorization_check
         self.policy = policy
         self.ledger = ledger
         self.transport = transport or httpx.AsyncHTTPTransport()
@@ -1812,6 +1821,9 @@ class GatewayClient:
         now = self._now()
         # Startup/catalog eligibility is rechecked before every call, including HITL resume.
         config = self.policy.assert_stage_allowed(stage, tier, resume=resume)
+        if self.authorization_check is None:
+            raise GatewayPolicyError("inference_authorization_required", 403)
+        self.authorization_check(config)
         try:
             request = build_gateway_request(
                 stage, tier, messages=messages, session_affinity=session_affinity,
@@ -1881,6 +1893,14 @@ class GatewayClient:
             )
             # Enforce the wire envelope at the transport boundary too.
             _validate_wire_headers(http_request.headers)
+            try:
+                self.authorization_check(config)
+            except Exception:
+                self.ledger.release(
+                    tenant_id=tenant_id, reservation_id=reservation_id,
+                    reason="authorization_revoked", now=now,
+                )
+                raise
             try:
                 response = await self.transport.handle_async_request(http_request)
                 response_body_bytes = await response.aread()

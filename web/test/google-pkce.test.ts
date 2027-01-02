@@ -55,6 +55,8 @@ test("sanitizes returnPathname to same-origin paths only", () => {
   assert.equal(sanitizeReturnPathname("https://evil.example/steal"), "/workspace");
   assert.equal(sanitizeReturnPathname("/workspace\\evil"), "/workspace");
   assert.equal(sanitizeReturnPathname("/workspace\r\nSet-Cookie: bad=1"), "/workspace");
+  assert.equal(sanitizeReturnPathname("/a/..//evil.com"), "/workspace");
+  assert.equal(sanitizeReturnPathname("/a/b/../../..//evil.com"), "/workspace");
   assert.equal(sanitizeReturnPathname(undefined), "/workspace");
 });
 
@@ -63,14 +65,14 @@ test("derives strict cookie flags from origin and expiry state", () => {
     httpOnly: true,
     sameSite: "lax",
     secure: true,
-    path: "/auth/google/callback",
+    path: "/auth/google",
     maxAge: GOOGLE_PKCE_TTL_SECONDS,
   });
   assert.deepEqual(googlePkceCookieOptions("http://localhost:3000", true), {
     httpOnly: true,
     sameSite: "lax",
     secure: false,
-    path: "/auth/google/callback",
+    path: "/auth/google",
     maxAge: 0,
   });
 });

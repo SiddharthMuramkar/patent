@@ -1,5 +1,6 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { ReadIdentity } from "./access";
+import { isPlatformOperatorEmail } from "./api-guard";
 import {
   complianceDocumentKeys,
   evaluateComplianceBootstrap,
@@ -108,7 +109,12 @@ export async function verifyUsAuditedZdrCatalog(options: {
   };
   let response: Response;
   try {
-    response = await options.fetchFn(`${baseUrl}/models`, { method: "GET", headers });
+    response = await options.fetchFn(`${baseUrl}/models`, {
+      method: "GET",
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(8_000),
+    });
   } catch {
     throw new ZdrVerificationError("zdr_catalog_fetch_failed");
   }
@@ -278,7 +284,7 @@ export function validateStructuredEvalSummary(
   return reasons;
 }
 
-async function evaluateGateData(pool: Pool, now: Date): Promise<Record<string, unknown>> {
+export async function evaluateGateData(pool: Pool | PoolClient, now: Date): Promise<Record<string, unknown>> {
   const reasons: string[] = [];
 
   const complianceRows = (await pool.query<ComplianceRow>(
@@ -482,6 +488,8 @@ async function evaluateGateData(pool: Pool, now: Date): Promise<Record<string, u
 
 export type ReleaseGateOptions = {
   now?: () => Date;
+  operatorPool?: Pool;
+  isOperatorEmail?: (email: string) => boolean;
   fetchFn?: FetchLike;
   zdrBaseUrl?: string;
   catalogVersion?: string;
@@ -491,6 +499,7 @@ export type ReleaseGateOptions = {
 const sqlErrorMap: Record<string, [number, string]> = {
   tenant_context_required: [401, "Sign in to continue."],
   forbidden: [403, "A compliance actor is required for this action."],
+  platform_operator_required: [403, "Platform operator role is required for this action."],
   invalid_verification_status: [422, "Provide a valid verification status."],
   verification_expiry_invalid: [422, "ZDR verification expiry must be within 30 days."],
   structured_summary_required: [422, "Provide a structured evaluation summary."],
@@ -512,8 +521,10 @@ const sqlErrorMap: Record<string, [number, string]> = {
 
 function sqlFailure(error: unknown, label: string): Response {
   const message = isRecord(error) && typeof error.message === "string" ? error.message : "";
+  const code = isRecord(error) && typeof error.code === "string" ? error.code : "";
   const mapped = sqlErrorMap[message];
   if (mapped) return failure(mapped[0], mapped[1]);
+  if (code === "42501") return failure(403, "Platform operator role is required for this action.");
   process.stderr.write(`${label}\n`);
   return failure(503, "Release gate evidence is temporarily unavailable.");
 }
@@ -526,8 +537,10 @@ function isIsoDate(value: unknown): value is string {
 
 export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity, options: ReleaseGateOptions = {}) {
   const now = options.now ?? (() => new Date());
+  const operatorPool = options.operatorPool ?? pool;
+  const isOperatorEmail = options.isOperatorEmail ?? isPlatformOperatorEmail;
 
-  async function actorContext() {
+  async function actorContext(requireOperator = false) {
     let identity;
     try {
       identity = await readIdentity();
@@ -538,6 +551,9 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     if (identity.emailVerified !== true) return { ok: false as const, response: failure(403, "Verify your email to continue.") };
     if (typeof identity.id !== "string" || identity.id.trim().length === 0) {
       return { ok: false as const, response: failure(403, "Verify your email to continue.") };
+    }
+    if (requireOperator && !isOperatorEmail(identity.email)) {
+      return { ok: false as const, response: failure(403, "Platform operator role is required for this action.") };
     }
     try {
       const context = await provisionContext(pool, { ...identity, id: identity.id }, now());
@@ -558,24 +574,39 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
       }
     },
 
-    async verifyZdrAndRecord(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+    async verifyZdrAndRecord(): Promise<Response> {
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
-      const body = asBody(input);
+      try {
+        const privileges = await operatorPool.query<{ allowed: boolean }>(
+          `SELECT has_function_privilege(
+             'patent.record_zdr_catalog_verification(text,text,text,timestamptz,timestamptz,jsonb)', 'EXECUTE'
+           ) AS allowed`,
+        );
+        if (!privileges.rows[0]?.allowed) return failure(403, "Platform operator role is required for this action.");
+      } catch (error) {
+        return sqlFailure(error, "web.release_gate_zdr_privilege_failed");
+      }
       const fetchFn = options.fetchFn ?? (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined);
       if (!fetchFn) return failure(503, "ZDR verification transport is unavailable.");
-      const baseUrl = typeof body.baseUrl === "string" && body.baseUrl.length > 0
-        ? body.baseUrl
-        : options.zdrBaseUrl ?? process.env.PATENT_ZDR_CATALOG_URL ?? zdrGatewayBaseUrlDefault;
-      if (!/^https?:\/\//.test(baseUrl)) return failure(422, "Provide a valid ZDR catalog URL.");
+      const configuredUrl = options.zdrBaseUrl ?? process.env.PATENT_ZDR_CATALOG_URL;
+      let baseUrl: URL;
+      try {
+        baseUrl = new URL(configuredUrl ?? "");
+        if (baseUrl.protocol !== "https:" || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) {
+          return failure(503, "ZDR catalog URL is not configured.");
+        }
+      } catch {
+        return failure(503, "ZDR catalog URL is not configured.");
+      }
       const at = now();
       let probe;
       try {
         probe = await verifyUsAuditedZdrCatalog({
           fetchFn,
-          baseUrl,
-          catalogVersion: typeof body.catalogVersion === "string" ? body.catalogVersion : options.catalogVersion ?? zdrCatalogVersion,
+          baseUrl: baseUrl.toString(),
+          catalogVersion: options.catalogVersion ?? zdrCatalogVersion,
           now: at,
           requestHeaders: options.requestHeaders,
         });
@@ -587,7 +618,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
         });
       }
       try {
-        const result = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const result = await withTenantContext(operatorPool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           const inserted = await client.query<{ verification_id: string }>(
             `SELECT patent.record_zdr_catalog_verification($1, $2, $3, $4, $5, $6) AS verification_id`,
             [
@@ -620,7 +651,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async setEnabled(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -652,7 +683,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
         }
       }
       try {
-        const updated = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const updated = await withTenantContext(operatorPool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           const result = await client.query<{ set_real_data_unlock: boolean }>(
             "SELECT patent.set_real_data_unlock($1, $2, $3) AS set_real_data_unlock",
             [enabled, reason, at.toISOString()],
@@ -668,7 +699,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async recordEvalResult(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -699,7 +730,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
       }
       const at = now();
       try {
-        const resultId = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const resultId = await withTenantContext(operatorPool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           const result = await client.query<{ result_id: string }>(
             `SELECT patent.record_eval_tier_result($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result_id`,
             [
@@ -724,7 +755,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async registerFixture(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -743,7 +774,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
       }
       const at = now();
       try {
-        const id = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const id = await withTenantContext(operatorPool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           const result = await client.query<{ id: string }>(
             "SELECT patent.register_eval_fixture($1, $2, $3, $4, $5, $6) AS id",
             [body.fixtureId as string, body.suiteVersion as string, body.fixtureType as string, body.tier as string, JSON.stringify(metadata), at.toISOString()],
@@ -757,7 +788,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async advanceFixture(fixtureId: string, input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -767,7 +798,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
       const metadata = isRecord(body.metadata) ? body.metadata : null;
       const at = now();
       try {
-        const id = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const id = await withTenantContext(operatorPool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           const result = await client.query<{ id: string }>(
             "SELECT patent.transition_eval_fixture($1, $2, $3, $4) AS id",
             [fixtureId, body.lifecycle as string, metadata ? JSON.stringify(metadata) : null, at.toISOString()],
@@ -781,7 +812,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async recordSignoff(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -798,7 +829,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
       if (expiresAt.getTime() > maxExpiry.getTime()) return failure(422, "Practitioner sign-off expiry must be within 12 months.");
       const at = now();
       try {
-        const id = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const id = await withTenantContext(operatorPool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           const result = await client.query<{ id: string }>(
             "SELECT patent.record_eval_signoff($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS id",
             [
@@ -824,7 +855,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
     },
 
     async recordEscapedDefect(input: unknown): Promise<Response> {
-      const actor = await actorContext();
+      const actor = await actorContext(true);
       if (!actor.ok) return actor.response;
       const { context } = actor;
       const body = asBody(input);
@@ -840,7 +871,7 @@ export function makeReleaseGateOperations(pool: Pool, readIdentity: ReadIdentity
       }
       const at = now();
       try {
-        const id = await withTenantContext(pool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
+        const id = await withTenantContext(operatorPool, { tenantId: context.tenantId, userId: context.userId, now: at }, async (client) => {
           const result = await client.query<{ id: string }>(
             "SELECT patent.record_escaped_defect($1, $2, $3, $4) AS id",
             [body.escapedFromVersion as string, body.descriptionCode as string, fixtureId, at.toISOString()],

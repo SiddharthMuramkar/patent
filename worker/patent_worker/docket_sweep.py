@@ -146,7 +146,10 @@ def _fallback_email(user_id: str) -> str:
 
 
 def opaque_link(token: str) -> str:
-    return f"https://app.patent.invalid/docket/open/{token}"
+    origin = os.environ.get("PATENT_APP_ORIGIN", "").strip().rstrip("/")
+    if not origin:
+        origin = "https://app.patent.invalid"
+    return f"{origin}/docket/open/{token}"
 
 
 def build_reminder_content(

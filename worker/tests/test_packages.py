@@ -300,11 +300,11 @@ class PackagePureTests(unittest.TestCase):
             "forms/decl_1_64.json",
             "forms/sb_08_ids.json",
             "forms/sb_08c.json",
-            "drawings_1_84.pdf",
+            "review_redline.docx",
             "checklists/id_me_checklist.json",
         ):
             self.assertIn(required, names)
-        self.assertTrue(built.artifacts["drawings_1_84.pdf"].startswith(b"%PDF-1.4"))
+        self.assertNotIn("drawings_1_84.pdf", built.artifacts)
         checklist = json.loads(built.artifacts["checklists/id_me_checklist.json"])
         self.assertFalse(checklist["automatedFilingAllowed"])
         self.assertTrue(any("Aug 2026 Patent Center direct-TIFF preview check" in step for step in checklist["steps"]))
@@ -328,7 +328,7 @@ class PackagePureTests(unittest.TestCase):
         )
         self.assertNotIn("forms/sb_08_ids.json", plain.artifacts)
         self.assertNotIn("forms/sb_08c.json", plain.artifacts)
-        self.assertIn("drawings_1_84.pdf", plain.artifacts)
+        self.assertNotIn("drawings_1_84.pdf", plain.artifacts)
 
     def test_signature_boundary_blocks_auto_s_signatures_dsc_esign_and_filing(self):
         ir = dual_docx.CanonicalIR.model_validate(base_ir())
@@ -841,10 +841,24 @@ class PackagePostgresTests(unittest.TestCase):
             self.assertIsNotNone(packages.get_artifact(self.web, current_id, "filing_clean.docx"))
 
     def test_eval_ledger_fixture_lifecycle_signoff_and_tier_result_sql_caps(self):
+        # Unprivileged patent_web must be denied platform-global eval ledger RPCs.
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            with self.web.transaction():
+                self.web.execute(
+                    "SELECT patent.reserve_eval_spend('phase1-evals-2026-01', 'T0', 't0', %s, 0, false, %s)",
+                    (str(uuid4()), NOW.isoformat()),
+                )
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            with self.web.transaction():
+                self.web.execute(
+                    "SELECT patent.register_eval_fixture('EVAL-UNAUTHORIZED-9100', 'phase1-evals-2026-01', 'ADVERSARIAL_JUDGE', 'T2', %s, %s)",
+                    (Jsonb({"synthetic": True}), NOW.isoformat()),
+                )
+
         def expect_error(sql_text, params, fragment):
             with self.assertRaises(psycopg.Error) as caught:
-                with self.web.transaction():
-                    self.web.execute(sql_text, params)
+                with self.owner.transaction():
+                    self.owner.execute(sql_text, params)
             self.assertIn(fragment, str(caught.exception))
 
         expect_error(
@@ -852,12 +866,12 @@ class PackagePostgresTests(unittest.TestCase):
             (str(uuid4()), NOW.isoformat()),
             "t0_must_cost_zero",
         )
-        with self.web.transaction():
-            self.web.execute(
+        with self.owner.transaction():
+            self.owner.execute(
                 "SELECT patent.reserve_eval_spend('phase1-evals-2026-01', 'T0', 't0', %s, 0, false, %s)",
                 (str(uuid4()), NOW.isoformat()),
             )
-            self.web.execute(
+            self.owner.execute(
                 "SELECT patent.reserve_eval_spend('phase1-evals-2026-01', 'T1', 'night-1', %s, 2400, false, %s)",
                 (str(uuid4()), NOW.isoformat()),
             )
@@ -866,8 +880,8 @@ class PackagePostgresTests(unittest.TestCase):
             (str(uuid4()), NOW.isoformat()),
             "t1_nightly_cap_exceeded",
         )
-        with self.web.transaction():
-            self.web.execute(
+        with self.owner.transaction():
+            self.owner.execute(
                 "SELECT patent.reserve_eval_spend('phase1-evals-2026-01', 'T2', 'rc-1', %s, 7400, false, %s)",
                 (str(uuid4()), NOW.isoformat()),
             )
@@ -882,12 +896,12 @@ class PackagePostgresTests(unittest.TestCase):
             (str(uuid4()), NOW.isoformat()),
             "t2_rerun_requires_prior_run",
         )
-        with self.web.transaction():
-            self.web.execute(
+        with self.owner.transaction():
+            self.owner.execute(
                 "SELECT patent.reserve_eval_spend('phase1-evals-2026-01', 'T2', 'rc-2', %s, 100, false, %s)",
                 (str(uuid4()), NOW.isoformat()),
             )
-            self.web.execute(
+            self.owner.execute(
                 "SELECT patent.reserve_eval_spend('phase1-evals-2026-01', 'T2', 'rc-2', %s, 100, true, %s)",
                 (str(uuid4()), NOW.isoformat()),
             )
@@ -898,8 +912,8 @@ class PackagePostgresTests(unittest.TestCase):
         )
         # Fixture lifecycle and never-reused IDs.
         fixture_id = "EVAL-ADVERSARIAL_JUDGE-9101"
-        with self.web.transaction():
-            self.web.execute(
+        with self.owner.transaction():
+            self.owner.execute(
                 "SELECT patent.register_eval_fixture(%s, 'phase1-evals-2026-01', 'ADVERSARIAL_JUDGE', 'T2', %s, %s)",
                 (fixture_id, Jsonb({"synthetic": True}), NOW.isoformat()),
             )
@@ -918,9 +932,9 @@ class PackagePostgresTests(unittest.TestCase):
             (fixture_id, NOW.isoformat()),
             "invalid_fixture_lifecycle",
         )
-        with self.web.transaction():
-            self.web.execute("SELECT patent.transition_eval_fixture(%s, 'calibrated', NULL, %s)", (fixture_id, NOW.isoformat()))
-            self.web.execute("SELECT patent.transition_eval_fixture(%s, 'active', NULL, %s)", (fixture_id, NOW.isoformat()))
+        with self.owner.transaction():
+            self.owner.execute("SELECT patent.transition_eval_fixture(%s, 'calibrated', NULL, %s)", (fixture_id, NOW.isoformat()))
+            self.owner.execute("SELECT patent.transition_eval_fixture(%s, 'active', NULL, %s)", (fixture_id, NOW.isoformat()))
         expect_error(
             "SELECT patent.record_eval_signoff(%s, 'phase1-evals-2026-01', 'Synthetic Owner', 'Synthetic Owner', 'Reviewer Two', 'Synthetic Practitioner', 'REG-1', 'US', 'rubric-2026-01', %s, %s)",
             (fixture_id, NOW.isoformat(), "2026-12-31T00:00:00Z"),
@@ -931,8 +945,8 @@ class PackagePostgresTests(unittest.TestCase):
             (fixture_id, NOW.isoformat(), "2027-06-01T00:00:00Z"),
             "signoff_expiry_invalid",
         )
-        with self.web.transaction():
-            self.web.execute(
+        with self.owner.transaction():
+            self.owner.execute(
                 "SELECT patent.record_eval_signoff(%s, 'phase1-evals-2026-01', 'Synthetic Owner', 'Reviewer One', 'Reviewer Two', 'Synthetic Practitioner', 'REG-1', 'US', 'rubric-2026-01', %s, %s)",
                 (fixture_id, NOW.isoformat(), "2026-12-31T00:00:00Z"),
             )
@@ -948,9 +962,9 @@ class PackagePostgresTests(unittest.TestCase):
             (Jsonb(stable), NOW.isoformat(), NOW.isoformat(), "2026-12-31T00:00:00Z"),
             "stability_gate_not_met",
         )
-        with self.web.transaction():
+        with self.owner.transaction():
             for tier, repeats, spend in (("T0", 1, 0), ("T1", 3, 900), ("T2", 3, 1650)):
-                self.web.execute(
+                self.owner.execute(
                     "SELECT patent.record_eval_tier_result('phase1-evals-2026-01', %s, 'evals-runner-v1', 'passed', %s, %s, %s, %s, %s, %s)",
                     (tier, repeats, Jsonb(stable), spend, NOW.isoformat(), NOW.isoformat(), "2026-12-31T00:00:00Z"),
                 )

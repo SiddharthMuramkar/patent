@@ -191,6 +191,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isBlockedIpOrHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "::" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true;
+  }
+  // IPv4 literal check (decimal, dotted quad, etc.)
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true;
+  }
+  // IPv6 private / link-local / loopback / IPv4-mapped
+  if (host.includes(":")) {
+    if (
+      host.startsWith("fe80:") ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("::ffff:") ||
+      host === "::1"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateSiemEndpointUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; code: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, code: "endpoint_url_invalid" };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, code: "endpoint_url_must_be_https" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, code: "endpoint_url_credentials_forbidden" };
+  }
+  if (isBlockedIpOrHost(parsed.hostname)) {
+    return { ok: false, code: "endpoint_url_private_host_forbidden" };
+  }
+  return { ok: true, url: parsed };
+}
+
 class SiemError extends Error {
   constructor(public readonly status: number, public readonly code: string) {
     super(code);
@@ -291,14 +350,9 @@ export function makeSiemOperations(pool: Pool, readIdentity: ReadIdentity, optio
         const body = isRecord(input) ? input : {};
         if (!siemTargetTypes.includes(body.targetType as SiemTargetType)) return failure(422, "target_type_invalid");
         if (!isNonEmptyText(body.endpointUrl, 500)) return failure(422, "endpoint_url_required");
-        let parsed: URL;
-        try {
-          parsed = new URL(body.endpointUrl);
-        } catch {
-          return failure(422, "endpoint_url_invalid");
-        }
-        if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname))) {
-          return failure(422, "endpoint_url_must_be_https");
+        const checkedUrl = validateSiemEndpointUrl(body.endpointUrl);
+        if (!checkedUrl.ok) {
+          return failure(422, checkedUrl.code);
         }
         if (!isNonEmptyText(body.signingSecret, 200) || (body.signingSecret as string).length < 16) {
           return failure(422, "signing_secret_required");
@@ -484,10 +538,13 @@ export function makeSiemOperations(pool: Pool, readIdentity: ReadIdentity, optio
             let errorCode: string | null = null;
             if (!row.subscription_enabled) {
               errorCode = "SUBSCRIPTION_DISABLED";
+            } else if (!validateSiemEndpointUrl(String(row.endpoint_url)).ok) {
+              errorCode = "ENDPOINT_BLOCKED";
             } else {
               try {
                 const response = await send(String(row.endpoint_url), {
                   method: "POST",
+                  redirect: "error",
                   headers: {
                     "content-type": "application/cloudevents+json",
                     "x-patent-signature": `sha256=${signature}`,

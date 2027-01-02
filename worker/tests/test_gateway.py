@@ -27,6 +27,7 @@ from patent_worker.gateway import (
     CircuitBreaker,
     CircuitOpenError,
     GATEWAY_URL,
+    GOOGLE_PROVIDERS,
     GatewayAuthError,
     GatewayCapError,
     GatewayClient,
@@ -196,16 +197,16 @@ class GatewayTests(unittest.TestCase):
 
     def test_exact_stage_matrix_catalog_policy_and_wire_envelope_blocks(self):
         expected = {
-            ("lean", "extract"): ("anthropic/claude-haiku-5.5", "low", 8000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
-            ("lean", "interview_draft"): ("anthropic/claude-sonnet-5.6", "high", 16000, 0.0, 200_000, ANTHROPIC_PROVIDERS),
-            ("lean", "trajectory_guard"): ("anthropic/claude-haiku-5.5", "low", 4000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
-            ("lean", "structured_verify"): ("openai/gpt-6.1-sol", "medium", 6000, 0.0, 250_000, OPENAI_PROVIDERS),
-            ("lean", "reasoned_verify"): ("openai/gpt-6.1-sol", "high", 12000, 0.0, 250_000, OPENAI_PROVIDERS),
-            ("heavy", "extract"): ("anthropic/claude-sonnet-5.6", "low", 8000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
-            ("heavy", "interview_draft"): ("anthropic/claude-opus-4.6", "high", 16000, 0.0, 200_000, ANTHROPIC_PROVIDERS),
-            ("heavy", "trajectory_guard"): ("openai/gpt-6.1-sol", "medium", 4000, 0.0, 90_000, OPENAI_PROVIDERS),
-            ("heavy", "structured_verify"): ("openai/gpt-6-astra", "medium", 6000, 0.0, 250_000, OPENAI_PROVIDERS),
-            ("heavy", "reasoned_verify"): ("openai/gpt-6-astra", "high", 12000, 0.0, 250_000, OPENAI_PROVIDERS),
+            ("lean", "extract"): ("anthropic/claude-haiku-4.5", "low", 8000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
+            ("lean", "interview_draft"): ("anthropic/claude-sonnet-4.5", "high", 16000, 0.0, 200_000, ANTHROPIC_PROVIDERS),
+            ("lean", "trajectory_guard"): ("anthropic/claude-haiku-4.5", "low", 4000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
+            ("lean", "structured_verify"): ("openai/gpt-4.1-mini", "medium", 6000, 0.0, 250_000, OPENAI_PROVIDERS),
+            ("lean", "reasoned_verify"): ("google/gemini-2.5-pro", "high", 12000, 0.0, 250_000, GOOGLE_PROVIDERS),
+            ("heavy", "extract"): ("anthropic/claude-sonnet-4.5", "low", 8000, 0.0, 90_000, ANTHROPIC_PROVIDERS),
+            ("heavy", "interview_draft"): ("anthropic/claude-opus-4.5", "high", 16000, 0.0, 200_000, ANTHROPIC_PROVIDERS),
+            ("heavy", "trajectory_guard"): ("openai/gpt-4.1-mini", "medium", 4000, 0.0, 90_000, OPENAI_PROVIDERS),
+            ("heavy", "structured_verify"): ("openai/gpt-4.1", "medium", 6000, 0.0, 250_000, OPENAI_PROVIDERS),
+            ("heavy", "reasoned_verify"): ("google/gemini-2.5-pro", "high", 12000, 0.0, 250_000, GOOGLE_PROVIDERS),
         }
         for (tier, stage), values in expected.items():
             config = stage_config(stage, tier)
@@ -251,7 +252,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(set(request.body), {
             "model", "messages", "max_tokens", "temperature", "reasoning_effort", "stream", "providerOptions",
         })
-        self.assertEqual(request.body["model"], "anthropic/claude-haiku-5.5")
+        self.assertEqual(request.body["model"], "anthropic/claude-haiku-4.5")
         self.assertEqual(request.body["max_tokens"], 8000)
         self.assertEqual(request.body["temperature"], 0.0)
         self.assertEqual(request.body["reasoning_effort"], "low")
@@ -277,7 +278,7 @@ class GatewayTests(unittest.TestCase):
             output_schema={"type": "object", "properties": {"score": {"type": "number"}}},
             policy=policy,
         )
-        self.assertEqual(judge_request.body["model"], "openai/gpt-6.1-sol")
+        self.assertEqual(judge_request.body["model"], "openai/gpt-4.1-mini")
         self.assertEqual(judge_request.body["max_tokens"], 6000)
         self.assertEqual(judge_request.body["temperature"], 0.0)
         self.assertEqual(judge_request.body["reasoning_effort"], "medium")
@@ -293,9 +294,9 @@ class GatewayTests(unittest.TestCase):
                 policy.assert_model_allowed(blocked)
         for provider in BLOCKED_PROVIDERS:
             with self.assertRaises(GatewayPolicyError):
-                assert_provider_allowed("openai/gpt-6.1-sol", provider)
+                assert_provider_allowed("openai/gpt-4.1-mini", provider)
         with self.assertRaises(GatewayPolicyError):
-            assert_provider_allowed("openai/gpt-6.1-sol", "bedrock")
+            assert_provider_allowed("openai/gpt-4.1-mini", "bedrock")
         for model in ("moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4-pro"):
             with self.assertRaises(GatewayPolicyError):
                 assert_model_allowed(model)
@@ -348,19 +349,19 @@ class GatewayTests(unittest.TestCase):
 
         # Catalog validation rejects a live revocation (has_zdr false).
         revoked = default_gateway_catalog()
-        revoked["models"]["anthropic/claude-sonnet-5.6"]["providers"]["anthropic"]["has_zdr"] = False
+        revoked["models"]["anthropic/claude-sonnet-4.5"]["providers"]["anthropic"]["has_zdr"] = False
         with self.assertRaises(GatewayPolicyError):
             GatewayPolicy(catalog=revoked).preflight()
         non_us = default_gateway_catalog()
-        non_us["models"]["openai/gpt-6.1-sol"]["providers"]["openai"]["headquarters_country"] = "CN"
+        non_us["models"]["openai/gpt-4.1-mini"]["providers"]["openai"]["headquarters_country"] = "CN"
         with self.assertRaises(GatewayPolicyError):
             validate_gateway_catalog(non_us)
         expired_region = default_gateway_catalog()
-        expired_region["models"]["anthropic/claude-haiku-5.5"]["providers"]["bedrock"]["inference_regions"] = []
+        expired_region["models"]["anthropic/claude-haiku-4.5"]["providers"]["bedrock"]["inference_regions"] = []
         with self.assertRaises(GatewayPolicyError):
             validate_gateway_catalog(expired_region)
         blocked_catalog = default_gateway_catalog()
-        blocked_catalog["models"]["anthropic/claude-haiku-5.5"]["has_zdr"] = False
+        blocked_catalog["models"]["anthropic/claude-haiku-4.5"]["has_zdr"] = False
         with self.assertRaises(GatewayPolicyError):
             validate_gateway_catalog(blocked_catalog)
 
@@ -368,7 +369,7 @@ class GatewayTests(unittest.TestCase):
         now = datetime(2026, 3, 1, 12, 0, 0, tzinfo=timezone.utc)
         ledger_loader = GatewayLedger(self.worker)
         version, config = ledger_loader.load_pricing()
-        self.assertEqual(version, "gateway-us-zdr-v1")
+        self.assertEqual(version, "gateway-us-zdr-v3")
         self.assertEqual(config["caps"]["lean"]["costUsd"], 1.50)
         self.assertEqual(config["caps"]["heavy"]["costUsd"], 7.50)
 
@@ -382,10 +383,10 @@ class GatewayTests(unittest.TestCase):
             request_id="req-settle-1", now=now,
         )
         self.assertTrue(reserved["allowed"])
-        # 10k * $0.11/M + 8k * $0.55/M + 5% hosting + $0.0002 ZDR/region fees.
-        self.assertAlmostEqual(reserved["reservedCostUsd"], 0.005975, places=6)
+        # 10k * $1.00/M + 8k * $5.00/M + 5% hosting + $0.0002 ZDR/region fees.
+        self.assertAlmostEqual(reserved["reservedCostUsd"], 0.052700, places=6)
         self.assertEqual(reserved["reservedTokens"], 18_000)
-        self.assertEqual(reserved["pricingVersion"], "gateway-us-zdr-v1")
+        self.assertEqual(reserved["pricingVersion"], "gateway-us-zdr-v3")
         duplicate = ledger.reserve(
             tenant_id=tenant_id, matter_id=matter_id, stage="extract", tier="lean",
             input_tokens=10_000, revision_id=revision_id, phase="extract",
@@ -440,13 +441,13 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(first["warnings"], [])
         second = ledger.reserve(
             tenant_id=tenant2, matter_id=matter2, stage="interview_draft", tier="lean",
-            input_tokens=150_000, now=now,
+            input_tokens=100_000, now=now,
         )
         self.assertTrue(second["allowed"])
         self.assertEqual(second["warnings"], [])
         third = ledger.reserve(
             tenant_id=tenant2, matter_id=matter2, stage="interview_draft", tier="lean",
-            input_tokens=190_000, now=now,
+            input_tokens=80_000, now=now,
         )
         self.assertTrue(third["allowed"])
         self.assertEqual(third["warnings"], [70, 90])
@@ -484,12 +485,12 @@ class GatewayTests(unittest.TestCase):
         for index in range(3):
             ok = ledger.reserve(
                 tenant_id=tenant3, matter_id=matter3, stage="extract", tier="lean",
-                input_tokens=10_000, now=now,
+                input_tokens=1_000, max_output_tokens=2_000, now=now,
             )
             self.assertTrue(ok["allowed"], index)
         denied_extract = ledger.reserve(
             tenant_id=tenant3, matter_id=matter3, stage="extract", tier="lean",
-            input_tokens=10_000, now=now,
+            input_tokens=1_000, max_output_tokens=2_000, now=now,
         )
         self.assertFalse(denied_extract["allowed"])
         self.assertEqual(denied_extract["code"], "stage_budget_exceeded")
@@ -501,13 +502,24 @@ class GatewayTests(unittest.TestCase):
         )
         self.assertTrue(other_stage["allowed"])
 
-        # Heavy spend carries over Lean spend for cumulative Heavy caps.
-        tenant4, matter4, _, _ = self.fixture_matter(now)
+        # Heavy spend is denied on default solo_trial entitlement, then carries over Lean spend once entitled.
+        tenant4, matter4, _, user4 = self.fixture_matter(now)
         lean_reserved = ledger.reserve(
             tenant_id=tenant4, matter_id=matter4, stage="extract", tier="lean",
             input_tokens=10_000, now=now,
         )
         self.assertTrue(lean_reserved["allowed"])
+        heavy_denied = ledger.reserve(
+            tenant_id=tenant4, matter_id=matter4, stage="interview_draft", tier="heavy",
+            input_tokens=100_000, now=now,
+        )
+        self.assertFalse(heavy_denied["allowed"])
+        self.assertEqual(heavy_denied["code"], "heavy_not_enabled")
+        self.tenant_query(
+            self.web, tenant4, user4, now,
+            "UPDATE patent.tenant_entitlements SET overrides = overrides || '{\"heavyEnabled\": true}'::jsonb WHERE tenant_id = %s",
+            (tenant4,),
+        )
         heavy = ledger.reserve(
             tenant_id=tenant4, matter_id=matter4, stage="interview_draft", tier="heavy",
             input_tokens=100_000, now=now,
@@ -557,6 +569,7 @@ class GatewayTests(unittest.TestCase):
             return success_response(content="synthetic response canary", provider="openai")
 
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger, transport=httpx.MockTransport(handler),
             api_key="gateway-synthetic-key", clock=clock, sleep=SleepRecorder(), telemetry=telemetry,
             jitter=lambda: 0.0,
@@ -589,7 +602,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(wire.headers["authorization"], "Bearer gateway-synthetic-key")
         self.assertEqual(wire.headers["x-session-affinity"], "sess-opaque-1001")
         body = json.loads(wire.content)
-        self.assertEqual(body["model"], "openai/gpt-6.1-sol")
+        self.assertEqual(body["model"], "openai/gpt-4.1-mini")
         self.assertEqual(body["providerOptions"]["gateway"]["only"], ["openai"])
         self.assertEqual(body["providerOptions"]["gateway"]["zeroDataRetention"], True)
         self.assertEqual(body["providerOptions"]["gateway"]["disallowPromptTraining"], True)
@@ -623,6 +636,7 @@ class GatewayTests(unittest.TestCase):
                 calls.append(request)
                 return response
             failing_client = GatewayClient(
+                authorization_check=lambda stage: None,
                 policy=policy, ledger=ledger, transport=httpx.MockTransport(fail_handler),
                 api_key="gateway-synthetic-key", clock=clock, sleep=SleepRecorder(), telemetry=telemetry,
                 jitter=lambda: 0.0,
@@ -644,8 +658,9 @@ class GatewayTests(unittest.TestCase):
         ledger = GatewayLedger(self.worker)
         calls: list[httpx.Request] = []
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
-            transport=httpx.MockTransport(lambda request: calls.append(request) or success_response(provider="openai")),
+            transport=httpx.MockTransport(lambda request: calls.append(request) or success_response(provider="vertex")),
             api_key="gateway-synthetic-key", clock=FakeClock(now), sleep=SleepRecorder(),
             telemetry=ContentFreeTelemetry("gateway"),
         )
@@ -658,7 +673,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         before = ledger.summary(tenant_id=tenant_id, matter_id=matter_id, now=now)
         # Revoke ZDR eligibility in the live catalog; both normal and HITL resume calls must fail before HTTP/reserve.
-        catalog["models"]["openai/gpt-6.1-sol"]["providers"]["openai"]["has_zdr"] = False
+        catalog["models"]["google/gemini-2.5-pro"]["providers"]["vertex"]["has_zdr"] = False
         with self.assertRaises(GatewayPolicyError):
             asyncio.run(client.call(
                 tenant_id=tenant_id, matter_id=matter_id, stage="reasoned_verify", tier="lean",
@@ -698,6 +713,7 @@ class GatewayTests(unittest.TestCase):
             calls.append(request)
             return responses.pop(0) if responses else httpx.Response(503)
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger, transport=httpx.MockTransport(transient_handler),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleeps,
             telemetry=ContentFreeTelemetry("gateway"), jitter=lambda: 0.0,
@@ -720,6 +736,7 @@ class GatewayTests(unittest.TestCase):
             success_response(provider="openai"),
         ]
         client2 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: responses2.pop(0)),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleep2,
@@ -737,6 +754,7 @@ class GatewayTests(unittest.TestCase):
         sleep3 = SleepRecorder()
         delayed: list[tuple[datetime, float]] = []
         client3 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: httpx.Response(429, headers={"retry-after": "600"})),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleep3,
@@ -765,6 +783,7 @@ class GatewayTests(unittest.TestCase):
                 raise httpx.ReadTimeout("synthetic timeout")
             return success_response(provider="openai")
         client4 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger, transport=httpx.MockTransport(timeout_handler),
             api_key="gateway-synthetic-key", clock=clock, sleep=sleep4,
             telemetry=ContentFreeTelemetry("gateway"), jitter=lambda: 0.0,
@@ -782,6 +801,7 @@ class GatewayTests(unittest.TestCase):
         clock5 = FakeClock(now)
         calls5: list[httpx.Request] = []
         client5 = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: calls5.append(request) or httpx.Response(503)),
             api_key="gateway-synthetic-key", clock=clock5, sleep=SleepRecorder(),
@@ -854,7 +874,7 @@ class GatewayTests(unittest.TestCase):
     def test_circuit_breaker_trip_cooldown_half_open_and_usage_limits_fuse(self):
         clock = FakeClock(datetime(2026, 3, 5, 12, 0, 0, tzinfo=timezone.utc))
         breaker = CircuitBreaker(clock=clock)
-        model = "openai/gpt-6.1-sol"
+        model = "openai/gpt-4.1-mini"
         for _ in range(CIRCUIT_CONSECUTIVE_FAILURES - 1):
             breaker.before_request(model)
             breaker.record_failure(model, status_code=503)
@@ -904,6 +924,7 @@ class GatewayTests(unittest.TestCase):
         for _ in range(10):
             blocked_breaker.record_failure(model, status_code=503)
         client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: calls.append(request) or success_response()),
             api_key="gateway-synthetic-key", clock=FakeClock(now), sleep=SleepRecorder(),
@@ -924,6 +945,7 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(hasattr(limits, "input_tokens_limit") or isinstance(limits, dict))
         fuse_calls: list[httpx.Request] = []
         fuse_client = GatewayClient(
+            authorization_check=lambda stage: None,
             policy=policy, ledger=ledger,
             transport=httpx.MockTransport(lambda request: fuse_calls.append(request) or success_response(
                 input_tokens=100_000, output_tokens=10, provider="anthropic",
@@ -950,7 +972,7 @@ class GatewayTests(unittest.TestCase):
         }})
         self.assertEqual(parsed["totalTokens"], 1800)
         _, config = ledger.load_pricing()
-        cost = compute_actual_cost(config, "openai/gpt-6.1-sol", parsed)
+        cost = compute_actual_cost(config, "openai/gpt-4.1-mini", parsed)
         self.assertGreater(cost["costUsd"], 0)
         self.assertGreater(cost["cacheReadCostUsd"], 0)
 

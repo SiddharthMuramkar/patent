@@ -544,13 +544,14 @@ class HostedReleaseCheckTests(unittest.TestCase):
         with self.assertRaises(hrc.ReleaseCheckError):
             hrc.validate_release_config(hrc.ReleaseCheckConfig(target="staging"))
         cli = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/hosted_release_check.py"), "--target", "local"],
+            [sys.executable, str(ROOT / "scripts/hosted_release_check.py"), "--target", "fixture"],
             capture_output=True,
             text=True,
         )
         self.assertEqual(cli.returncode, 0, cli.stderr)
         parsed = json.loads(cli.stdout)
         self.assertEqual(parsed["status"], "passed")
+        self.assertEqual(parsed["evidenceKind"], "isolated_fixture_simulation")
         self.assertNotIn(hrc.DEFAULT_DISCLOSURE_CANARY, cli.stdout)
         refused = subprocess.run(
             [sys.executable, str(ROOT / "scripts/hosted_release_check.py"), "--synthetic-only", "false"],

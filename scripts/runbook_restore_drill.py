@@ -223,7 +223,7 @@ class PsycopgRestoreVerifier:
         a_hash = self._canonical_hash(a_row["intake"]) if a_row is not None else None
         role_ok = bool(
             role_row
-            and role_row["role"] in ("patent_web", "patent_worker")
+            and role_row["role"] in ("patent_web", "patent_worker", "dbos_worker", "search_worker", "drafting_worker")
             and role_row["bypass_rls"] is False
             and role_row["can_create"] is False
             and role_row["can_delete_revisions"] is False

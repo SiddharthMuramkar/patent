@@ -1,6 +1,11 @@
-# Release Patent Studio on shipped-it.dev
+# Release Patent Studio (Unified Platform)
 
-Release the **private workspace** only with [hosted acceptance #21](https://github.com/SiddharthMuramkar/patent/issues/21). A protected Vercel preview is for design QA; it is not the signed-in release. Use separate Staging WorkOS, Neon, and Render services, with only synthetic material. The OpenRouter smoke requires both actual route approval and per-project synthetic opt-in; deploying does not grant either.
+Release the **private workspace** only after passing all five verification gates (`node db/migrate.mjs --bootstrap --verify-roles` 2x idempotent, Python worker `unittest`, Next.js `check && build`, `npm --prefix web test`, and `npm --prefix web run test:e2e`) alongside [hosted acceptance #21](https://github.com/SiddharthMuramkar/patent/issues/21). A protected Vercel preview is for design QA; it is not the signed-in release. Use separate Staging WorkOS, Neon, and Render services, with only synthetic material until the Real-Data Unlock Gate is explicitly enabled.
+
+### Unified Workspace Routes
+- Guided onboarding & compliance: `/onboarding`, `/compliance`, `/legal/*` (`/privacy` → `308 /legal/privacy`)
+- Core 6-stage drafting studio: `/workspace`, `/matters/[matterId]/compliance`, `/disclosure`, `/claims`, `/draft`, `/drawings`, `/packages`
+- Full platform tools: `/matters/[matterId]/ids`, `/profiles`, `/docket`, `/governance`, `/word`, `/docket` (+ `/api/docket/ics`), `/search` (Air-Gapped Search Sandbox), `/settings/organization`, `/public-references`
 
 ## Public site only
 

@@ -1,6 +1,8 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type { ReadIdentity, UserIdentity } from "./access";
+import { isLocalDevAllowed } from "./api-guard";
+import { makeCryptoOperations } from "./crypto";
 import { failure, isUuid, provisionContext, recordAudit, reply, withTenantContext } from "./tenancy";
 
 export const searchSandboxScope = "search_sandbox" as const;
@@ -474,8 +476,9 @@ export function makeSearchSandboxOperations(pool: Pool, options: SearchSandboxOp
       const session = await client.query<{ session_id: string }>(
         `SELECT session_id FROM search.search_sessions
           WHERE session_id = $1 AND tenant_id = $2 AND actor_user_id = $3
-            AND scope = $4 AND expires_at > $5`,
-        [claims.sessionId, claims.tenantId, claims.actorUserId, searchSandboxScope, current.toISOString()],
+            AND scope = $4 AND expires_at > $5 AND matter_id IS NOT DISTINCT FROM $6::uuid
+            AND search.is_scope_authorized(tenant_id, actor_user_id, matter_id)`,
+        [claims.sessionId, claims.tenantId, claims.actorUserId, searchSandboxScope, current.toISOString(), claims.matterId],
       );
       if (!session.rows[0]) throw new Error("search_session_invalid");
       const result = await run(client, current);
@@ -530,6 +533,13 @@ export function makeSearchSandboxOperations(pool: Pool, options: SearchSandboxOp
             "SELECT set_config('app.search_tenant_id', $1, true), set_config('app.search_actor_id', $2, true), set_config('app.search_scope', $3, true)",
             [tenantId, actorUserId, searchSandboxScope],
           );
+          const allowed = await client.query<{ allowed: boolean }>(
+            "SELECT search.is_scope_authorized($1, $2, $3) AS allowed", [tenantId, actorUserId, matterId],
+          );
+          if (!allowed.rows[0]?.allowed) {
+            await client.query("ROLLBACK");
+            return failure(404, "Search matter scope not found.");
+          }
           await client.query(
             `INSERT INTO search.search_sessions
                (session_id, tenant_id, matter_id, actor_user_id, scope, created_at, expires_at)
@@ -676,8 +686,9 @@ export function makeSearchSandboxOperations(pool: Pool, options: SearchSandboxOp
             expires_at: Date;
           }>(
             `SELECT query_id, matter_id, scrubbed_payload, payload_sha256, status, expires_at
-               FROM search.search_queries WHERE query_id = $1 FOR UPDATE`,
-            [queryId],
+               FROM search.search_queries WHERE query_id = $1 AND matter_id IS NOT DISTINCT FROM $2::uuid
+                 AND (matter_id IS NOT NULL OR created_by_user_id = $3) FOR UPDATE`,
+            [queryId, claims.matterId, claims.actorUserId],
           );
           const row = query.rows[0];
           if (!row) return failure(404, "Search query not found.");
@@ -781,8 +792,9 @@ export function makeSearchSandboxOperations(pool: Pool, options: SearchSandboxOp
             mode: string | null;
           }>(
             `SELECT approval_id, query_id, matter_id, provider, endpoint, mode
-               FROM search.search_dispatch_approvals WHERE approval_id = $1`,
-            [approvalId],
+               FROM search.search_dispatch_approvals WHERE approval_id = $1
+                 AND matter_id IS NOT DISTINCT FROM $2::uuid AND approved_by_user_id = $3`,
+            [approvalId, claims.matterId, claims.actorUserId],
           );
           const approved = approval.rows[0];
           if (!approved) return failure(404, "Dispatch approval not found.");
@@ -854,8 +866,13 @@ export function makeSearchSandboxOperations(pool: Pool, options: SearchSandboxOp
             created_at: Date;
             expires_at: Date;
           }>(
-            `SELECT hit_id, publication_number, family_id, title, source_url, provider, created_at, expires_at
-               FROM search.search_hits ORDER BY created_at, hit_id`,
+            `SELECT h.hit_id, h.publication_number, h.family_id, h.title, h.source_url, h.provider, h.created_at, h.expires_at
+               FROM search.search_hits h JOIN search.search_runs r ON r.run_id = h.run_id
+               JOIN search.search_queries q ON q.query_id = r.query_id
+              WHERE (h.matter_id IS NOT NULL AND h.matter_id = $1)
+                 OR (h.matter_id IS NULL AND q.created_by_user_id = $2)
+              ORDER BY h.created_at, h.hit_id`,
+            [claims.matterId, claims.actorUserId],
           );
           return reply(rows.rows.map((row) => ({
             hitId: row.hit_id,
@@ -898,9 +915,11 @@ export function makeSearchSandboxOperations(pool: Pool, options: SearchSandboxOp
               source_url: string | null;
               matter_id: string | null;
             }>(
-              `SELECT hit_id, publication_number, family_id, title, source_url, matter_id
-                 FROM search.search_hits WHERE hit_id = $1`,
-              [body.hitId],
+              `SELECT h.hit_id, h.publication_number, h.family_id, h.title, h.source_url, h.matter_id
+                 FROM search.search_hits h JOIN search.search_runs r ON r.run_id = h.run_id
+                 JOIN search.search_queries q ON q.query_id = r.query_id
+                WHERE h.hit_id = $1 AND (h.matter_id = $2 OR (h.matter_id IS NULL AND q.created_by_user_id = $3))`,
+              [body.hitId, claims.matterId, claims.actorUserId],
             );
             const hit = hitRes.rows[0];
             if (!hit || (hit.matter_id !== null && hit.matter_id !== claims.matterId)) return failure(404, "Search hit not found.");
@@ -1008,6 +1027,9 @@ const governanceSqlErrorMap: Record<string, [number, string]> = {
   reason_required: [422, "Provide a reason."],
   litigation_hold_active: [409, "A Litigation Hold is already active for this matter."],
   litigation_hold_not_found: [404, "Litigation Hold not found."],
+  hold_not_active: [404, "Litigation Hold not found."],
+  not_authorized_for_hold: [403, "You are not an authorized Litigation Hold approver."],
+  second_approver_required: [409, "A different authorized approver must confirm the release."],
 };
 
 function governanceFailure(error: unknown, label: string): Response {
@@ -1143,29 +1165,21 @@ export function makeSearchGovernanceOperations(
         return failure(422, "Provide a reason for the Litigation Hold.");
       }
       const holdReason = body.reason.trim();
-      const at = now();
       try {
-        const holdId = await withTenantContext(pool, { tenantId: auth.tenantId, userId: auth.userId, now: at }, async (client) => {
-          const result = await client.query<{ id: string }>(
-            "SELECT patent.set_litigation_hold($1, $2, $3) AS id",
-            [matterId, holdReason, at.toISOString()],
-          );
-          return result.rows[0]?.id;
-        });
-        if (!holdId) return failure(503, "Search governance is temporarily unavailable.");
+        const hold = await makeCryptoOperations(pool, readIdentity, { now }).activateLitigationHold(matterId, { reason: holdReason });
         return reply({
-          holdId, matterId, tenantId: auth.tenantId, reason: holdReason,
-          activatedByUserId: auth.userId, activatedAt: at.toISOString(),
+          holdId: hold.holdId, matterId, tenantId: auth.tenantId, reason: holdReason,
+          activatedByUserId: auth.userId, activatedAt: hold.activatedAt,
         }, 201);
       } catch (error) {
         return governanceFailure(error, "web.search_litigation_hold_failed");
       }
     },
 
-    async releaseLitigationHold(holdId: string, input: unknown): Promise<Response> {
+    async releaseLitigationHold(holdId: string, input: unknown, matterId?: string): Promise<Response> {
       const auth = await actorContext();
       if ("denied" in auth) return auth.denied;
-      if (!isUuid(holdId)) return failure(404, "Litigation Hold not found.");
+      if (!isUuid(holdId) || (matterId !== undefined && !isUuid(matterId))) return failure(404, "Litigation Hold not found.");
       const body = isRecordBody(input) ? input : {};
       if (typeof body.reason !== "string" || !body.reason.trim() || body.reason.trim().length > 1000) {
         return failure(422, "Provide a reason for releasing the Litigation Hold.");
@@ -1173,32 +1187,40 @@ export function makeSearchGovernanceOperations(
       const releaseReason = body.reason.trim();
       const at = now();
       try {
-        const released = await withTenantContext(pool, { tenantId: auth.tenantId, userId: auth.userId, now: at }, async (client) => {
-          const result = await client.query<{ id: string }>(
-            "SELECT patent.release_litigation_hold($1, $2, $3) AS id",
-            [holdId, releaseReason, at.toISOString()],
+        const scopedMatter = await withTenantContext(pool, { tenantId: auth.tenantId, userId: auth.userId, now: at }, async (client) => {
+          const result = await client.query<{ matter_id: string }>(
+            `SELECT matter_id FROM patent.search_litigation_holds
+              WHERE hold_id = $1 AND tenant_id = $2 AND released_at IS NULL AND ($3::uuid IS NULL OR matter_id = $3)`,
+            [holdId, auth.tenantId, matterId ?? null],
           );
-          return result.rows[0]?.id;
+          return result.rows[0]?.matter_id;
         });
-        if (!released) return failure(503, "Search governance is temporarily unavailable.");
+        if (!scopedMatter) return failure(404, "Litigation Hold not found.");
+        const result = await makeCryptoOperations(pool, readIdentity, { now }).releaseLitigationHold(scopedMatter, { reason: releaseReason, holdId });
         return reply({
-          holdId, released: true, releasedByUserId: auth.userId, releasedAt: at.toISOString(),
-          releaseReason,
+          ...result, releasedByUserId: result.released ? auth.userId : null, releaseReason,
         }, 200);
       } catch (error) {
         return governanceFailure(error, "web.search_litigation_hold_release_failed");
       }
     },
 
-    async listLitigationHolds(): Promise<Response> {
+    async listLitigationHolds(matterId?: string): Promise<Response> {
       const auth = await actorContext();
       if ("denied" in auth) return auth.denied;
+      if (matterId !== undefined && !isUuid(matterId)) return failure(404, "Matter not found.");
       try {
         const holds = await withTenantContext(pool, { tenantId: auth.tenantId, userId: auth.userId, now: now() }, async (client) => {
+          if (matterId) {
+            const matter = await client.query("SELECT matter_id FROM patent.matters WHERE matter_id = $1", [matterId]);
+            if (!matter.rows[0]) return null;
+          }
           const rows = await client.query(
             `SELECT hold_id, matter_id, reason, activated_by_user_id, activated_at,
                     released_by_user_id, released_at, release_reason
-               FROM patent.search_litigation_holds ORDER BY activated_at, hold_id`,
+               FROM patent.search_litigation_holds
+              WHERE ($1::uuid IS NULL OR matter_id = $1) ORDER BY activated_at, hold_id`,
+            [matterId ?? null],
           );
           return rows.rows.map((row) => ({
             holdId: row.hold_id,
@@ -1211,7 +1233,7 @@ export function makeSearchGovernanceOperations(
             releaseReason: row.release_reason,
           }));
         });
-        return reply(holds, 200);
+        return holds === null ? failure(404, "Matter not found.") : reply(holds, 200);
       } catch (error) {
         return governanceFailure(error, "web.search_litigation_hold_list_failed");
       }
@@ -1222,9 +1244,38 @@ export function makeSearchGovernanceOperations(
 
 let cachedSearchPool: Pool | undefined;
 
+export function getSearchSessionSecret(): string {
+  const configured = process.env.PATENT_SEARCH_SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) return configured;
+  if (isLocalDevAllowed()) {
+    return createHash("sha256")
+      .update(process.env.WORKOS_COOKIE_PASSWORD ?? "patent-studio-local-search-session-secret-v1")
+      .digest("hex");
+  }
+  return "";
+}
+
 export function getSearchDatabasePool(): Pool {
   if (cachedSearchPool) return cachedSearchPool;
-  const url = new URL(process.env.PATENT_SEARCH_DATABASE_URL ?? "");
+  const raw = process.env.PATENT_SEARCH_DATABASE_URL?.trim() || "";
+  const url = new URL(raw);
+  const isLocalHost = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  if (isLocalDevAllowed() && isLocalHost) {
+    if ((url.protocol !== "postgresql:" && url.protocol !== "postgres:") || url.username !== "search_worker") {
+      throw new Error("invalid_search_database_config");
+    }
+    url.search = "";
+    const pool = new Pool({
+      connectionString: url.toString(),
+      max: 4,
+      connectionTimeoutMillis: 5_000,
+      query_timeout: 10_000,
+      idleTimeoutMillis: 20_000,
+    });
+    pool.on("error", () => process.stderr.write("search.database_idle_connection_failed\n"));
+    cachedSearchPool = pool;
+    return pool;
+  }
   if (url.protocol !== "postgresql:" || url.username !== "search_worker" || !url.password ||
       !url.hostname.endsWith(".neon.tech") || !url.hostname.includes("-pooler.") ||
       url.searchParams.get("sslmode") !== "verify-full") {

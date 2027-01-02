@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' https://appsforoffice.microsoft.com; connect-src 'self' https://api.workos.com; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    />
+    <title>Patent Studio Word Review</title>
+    <link rel="stylesheet" href="taskpane.css" />
+  </head>
+  <body>
+    <header class="pane-header">
+      <h1>Patent Studio Word Review</h1>
+      <p id="host-status" class="status" role="status">Checking Word host…</p>
+      <p id="online-banner" class="banner" role="alert" hidden></p>
+    </header>
+
+    <section id="disclosure" class="disclosure" aria-label="Retention disclosure">
+      <h2>Retention boundary</h2>
+      <p id="disclosure-text">
+        Microsoft 365, OneDrive, and Copilot can retain or copy document content outside Patent Studio's zero data retention (non-ZDR) boundary.
+        The default download target is local disk (local-disk). Downloading to OneDrive/M365 requires explicit acknowledgement.
+      </p>
+      <button id="download-local" type="button">Download word_review.docx to local disk</button>
+      <label class="ack">
+        <input id="ack-remote" type="checkbox" />
+        I understand M365/OneDrive/Copilot is non-ZDR and explicitly choose remote storage.
+      </label>
+      <p id="download-status" class="status" role="status"></p>
+    </section>
+
+    <section id="auth" class="panel">
+      <h2>Sign in</h2>
+      <button id="sign-in" type="button" disabled>Sign in with Patent Studio</button>
+      <details><summary>Use a short-lived workspace token</summary>
+        <label for="manual-token">Token from the Word review page</label>
+        <input id="manual-token" type="password" autocomplete="off" spellcheck="false" />
+        <button id="use-token" type="button">Connect with token</button>
+      </details>
+      <button id="sign-out" type="button" disabled>Sign out</button>
+      <p id="auth-status" class="status" role="status"></p>
+    </section>
+    <section class="panel">
+      <h2>Working copy</h2>
+      <label for="matter-select">Matter</label>
+      <select id="matter-select" disabled><option value="">Choose…</option></select>
+      <label for="copy-select">Review copy</label>
+      <select id="copy-select" disabled><option value="">Choose…</option></select>
+      <button id="open-copy" type="button" disabled>Open review session</button>
+      <button id="issue-copy" type="button" disabled>Issue review copy</button>
+      <p id="session-status" class="status" role="status"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Findings <span class="readonly">read-only</span></h2>
+      <ul id="findings-list" class="anchored-list"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>Provenance <span class="readonly">read-only</span></h2>
+      <ul id="provenance-list" class="anchored-list"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>Review actions</h2>
+      <button id="refresh-session" type="button">Refresh Findings &amp; Provenance</button>
+      <button id="sync-tracked" type="button">Submit tracked changes</button>
+      <button id="queue-offline" type="button">Queue local edit offline</button>
+      <button id="flush-queue" type="button">Reconnect &amp; sync queue</button>
+      <button id="rebase-local" type="button">Assisted rebase local changes</button>
+      <button id="sync-comments" type="button" disabled>Sync Word comments</button>
+      <label for="anchor-tag">Selected anchor</label>
+      <input id="anchor-tag" type="text" placeholder="P.0001" />
+      <button id="lock-anchor" type="button" disabled>Lock anchor for editing</button>
+      <section id="resolution-panel" hidden aria-label="Resolve document conflicts">
+        <p>Review the server's required anchor decisions.</p>
+        <pre id="resolution-details"></pre>
+        <label for="resolution-map">Explicit resolution map</label>
+        <textarea id="resolution-map" rows="5">{}</textarea>
+      </section>
+      <p id="sync-status" class="status" role="status"></p>
+    </section>
+
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <script src="taskpane.js"></script>
+  </body>
+</html>
