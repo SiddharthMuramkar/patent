@@ -1731,24 +1731,15 @@ def _emit_json(payload: Mapping[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    import sys
-
-    _ = argv
-    raw = sys.stdin.read()
-    try:
-        request = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError:
-        _emit_json({"ok": False, "code": "INVALID_REQUEST", "violations": []})
-        return 1
+def dispatch_command(request: Mapping[str, Any]) -> dict[str, Any]:
+    """Execute one drawing_render JSON command and return its serializable response."""
     command = request.get("command")
     try:
         if command == "track_a":
             result = render_track_a(request["ir"], run_preflight=bool(request.get("runPreflight", True)))
             payload = _encode_result(result)
             payload["ok"] = True
-            _emit_json(payload)
-            return 0
+            return payload
         if command == "track_a_build":
             from .drawing_ir import generate_track_a_set
 
@@ -1763,14 +1754,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = render_track_a(aset, run_preflight=bool(request.get("runPreflight", True)))
             payload = _encode_result(result)
             payload["ok"] = True
-            _emit_json(payload)
-            return 0
+            return payload
         if command == "handoff":
             from .svg_handoff import generate_handoffs
 
             handoffs = generate_handoffs(request["ir"], request.get("registry"))
-            _emit_json({"ok": True, "handoffs": handoffs})
-            return 0
+            return {"ok": True, "handoffs": handoffs}
         if command == "track_b":
             from .svg_handoff import validate_track_b_svg
 
@@ -1793,20 +1782,34 @@ def main(argv: Sequence[str] | None = None) -> int:
                 payload["tiffPagesBase64"] = [
                     base64.b64encode(page).decode("ascii") for page in result["tiffPages"]
                 ]
-            _emit_json(payload)
-            return 0
-        _emit_json({"ok": False, "code": "UNKNOWN_COMMAND", "violations": []})
-        return 1
+            return payload
+        return {"ok": False, "code": "UNKNOWN_COMMAND", "violations": []}
     except DrawingError as exc:
-        _emit_json({
+        return {
             "ok": False, "code": exc.code,
             "violations": list(exc.violations),
             "detail": exc.detail,
-        })
-        return 0
+        }
     except (KeyError, TypeError, ValueError) as exc:
-        _emit_json({"ok": False, "code": "INVALID_REQUEST", "violations": [], "detail": str(exc)[:200]})
-        return 0
+        return {"ok": False, "code": "INVALID_REQUEST", "violations": [], "detail": str(exc)[:200]}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    import sys
+
+    _ = argv
+    raw = sys.stdin.read()
+    try:
+        request = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        _emit_json({"ok": False, "code": "INVALID_REQUEST", "violations": []})
+        return 1
+    if not isinstance(request, Mapping):
+        _emit_json({"ok": False, "code": "INVALID_REQUEST", "violations": []})
+        return 1
+    payload = dispatch_command(request)
+    _emit_json(payload)
+    return 1 if payload.get("code") == "UNKNOWN_COMMAND" else 0
 
 
 if __name__ == "__main__":

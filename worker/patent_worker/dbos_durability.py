@@ -456,6 +456,14 @@ def validate_connection_budget(
     return required
 
 
+def _is_local_dev_allowed() -> bool:
+    return (
+        os.environ.get("PATENT_ALLOW_LOCAL_DB") == "1"
+        and os.environ.get("NODE_ENV", "").lower() != "production"
+        and os.environ.get("VERCEL_ENV", "").lower() != "production"
+    )
+
+
 def _validate_url(url: str, *, expected_role: str, pooled: bool) -> dict[str, Any]:
     try:
         parsed = urlsplit(url)
@@ -463,6 +471,20 @@ def _validate_url(url: str, *, expected_role: str, pooled: bool) -> dict[str, An
         raise DurabilityError("database_url_invalid") from exc
     host = parsed.hostname or ""
     query = parse_qs(parsed.query)
+    if _is_local_dev_allowed() and host in {"127.0.0.1", "localhost"}:
+        if (
+            parsed.scheme not in {"postgresql", "postgres"}
+            or parsed.username != expected_role
+            or not parsed.path.lstrip("/")
+        ):
+            raise DurabilityError("database_url_invalid")
+        return {
+            "host": host,
+            "port": parsed.port or 5432,
+            "dbname": parsed.path.lstrip("/"),
+            "user": expected_role,
+            "raw": url,
+        }
     if (
         parsed.scheme != "postgresql"
         or parsed.username != expected_role

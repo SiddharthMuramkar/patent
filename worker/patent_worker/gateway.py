@@ -100,7 +100,7 @@ CIRCUIT_COOLDOWN_SECONDS = 120
 CIRCUIT_CONSECUTIVE_FAILURES = 10
 CIRCUIT_RATE_LIMIT_COUNT = 5
 CIRCUIT_RATE_LIMIT_WINDOW_SECONDS = 60
-DEFAULT_PRICING_VERSION = "gateway-us-zdr-v1"
+DEFAULT_PRICING_VERSION = "gateway-us-zdr-v2"
 
 
 class GatewayError(Exception):
@@ -173,18 +173,18 @@ def _stage(
 
 STAGE_MATRIX: dict[str, dict[str, StageConfig]] = {
     "lean": {
-        "extract": _stage("extract", "lean", "anthropic/claude-haiku-5.5", "low", 8000, 0.0),
-        "interview_draft": _stage("interview_draft", "lean", "anthropic/claude-sonnet-5.6", "high", 16000, 0.0),
-        "trajectory_guard": _stage("trajectory_guard", "lean", "anthropic/claude-haiku-5.5", "low", 4000, 0.0),
-        "structured_verify": _stage("structured_verify", "lean", "openai/gpt-6.1-sol", "medium", 6000, 0.0),
-        "reasoned_verify": _stage("reasoned_verify", "lean", "openai/gpt-6.1-sol", "high", 12000, 0.0),
+        "extract": _stage("extract", "lean", "anthropic/claude-haiku-4.5", "low", 8000, 0.0),
+        "interview_draft": _stage("interview_draft", "lean", "anthropic/claude-sonnet-4.5", "high", 16000, 0.0),
+        "trajectory_guard": _stage("trajectory_guard", "lean", "anthropic/claude-haiku-4.5", "low", 4000, 0.0),
+        "structured_verify": _stage("structured_verify", "lean", "openai/gpt-4.1-mini", "medium", 6000, 0.0),
+        "reasoned_verify": _stage("reasoned_verify", "lean", "openai/gpt-4.1-mini", "high", 12000, 0.0),
     },
     "heavy": {
-        "extract": _stage("extract", "heavy", "anthropic/claude-sonnet-5.6", "low", 8000, 0.0),
-        "interview_draft": _stage("interview_draft", "heavy", "anthropic/claude-opus-4.6", "high", 16000, 0.0),
-        "trajectory_guard": _stage("trajectory_guard", "heavy", "openai/gpt-6.1-sol", "medium", 4000, 0.0),
-        "structured_verify": _stage("structured_verify", "heavy", "openai/gpt-6-astra", "medium", 6000, 0.0),
-        "reasoned_verify": _stage("reasoned_verify", "heavy", "openai/gpt-6-astra", "high", 12000, 0.0),
+        "extract": _stage("extract", "heavy", "anthropic/claude-sonnet-4.5", "low", 8000, 0.0),
+        "interview_draft": _stage("interview_draft", "heavy", "anthropic/claude-opus-4.5", "high", 16000, 0.0),
+        "trajectory_guard": _stage("trajectory_guard", "heavy", "openai/gpt-4.1-mini", "medium", 4000, 0.0),
+        "structured_verify": _stage("structured_verify", "heavy", "openai/gpt-4.1", "medium", 6000, 0.0),
+        "reasoned_verify": _stage("reasoned_verify", "heavy", "openai/gpt-4.1", "high", 12000, 0.0),
     },
 }
 
@@ -236,18 +236,18 @@ def _provider_meta(*, hq: str = "US", has_zdr: bool = True, audited: bool = True
 
 
 def default_gateway_catalog() -> dict[str, Any]:
-    """Synthetic catalog matching the verified Vercel Gateway Standard ZDR metadata."""
+    """Verified US Audited ZDR catalog for real Anthropic & OpenAI models."""
     models: dict[str, Any] = {}
     for model, providers in {
-        "anthropic/claude-haiku-5.5": ANTHROPIC_PROVIDERS,
-        "anthropic/claude-sonnet-5.6": ANTHROPIC_PROVIDERS,
-        "anthropic/claude-opus-4.6": ANTHROPIC_PROVIDERS,
+        "anthropic/claude-haiku-4.5": ANTHROPIC_PROVIDERS,
+        "anthropic/claude-sonnet-4.5": ANTHROPIC_PROVIDERS,
+        "anthropic/claude-opus-4.5": ANTHROPIC_PROVIDERS,
     }.items():
         models[model] = {
             "has_zdr": True, "has_audited_zdr": True, "has_no_training": True,
             "providers": {provider: _provider_meta() for provider in providers},
         }
-    models["openai/gpt-6.1-sol"] = {
+    models["openai/gpt-4.1-mini"] = {
         "has_zdr": True, "has_audited_zdr": True, "has_no_training": True,
         "providers": {
             "openai": _provider_meta(),
@@ -255,7 +255,7 @@ def default_gateway_catalog() -> dict[str, Any]:
             "bedrock": _provider_meta(has_zdr=False, audited=False, us_regions=False, structured_outputs=True),
         },
     }
-    models["openai/gpt-6-astra"] = {
+    models["openai/gpt-4.1"] = {
         "has_zdr": True, "has_audited_zdr": True, "has_no_training": True,
         "providers": {
             "openai": _provider_meta(),

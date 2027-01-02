@@ -1354,23 +1354,48 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS %I ON patent.%I', v_table || '_delete', v_table);
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR SELECT TO PUBLIC
-             USING (patent.has_matter_access(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.has_matter_access(tenant_id, matter_id))
+             )',
             v_table || '_select', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR INSERT TO PUBLIC
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_insert', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR UPDATE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_update', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR DELETE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_delete', v_table
         );
     END LOOP;
@@ -1399,23 +1424,48 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS %I ON patent.%I', v_table || '_delete', v_table);
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR SELECT TO PUBLIC
-             USING (patent.has_matter_access(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.has_matter_access(tenant_id, matter_id))
+             )',
             v_table || '_select', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR INSERT TO PUBLIC
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_insert', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR UPDATE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_update', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR DELETE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_delete', v_table
         );
     END LOOP;
@@ -1435,23 +1485,48 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS %I ON patent.%I', v_table || '_delete', v_table);
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR SELECT TO PUBLIC
-             USING (patent.has_matter_access(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.has_matter_access(tenant_id, matter_id))
+             )',
             v_table || '_select', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR INSERT TO PUBLIC
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_insert', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR UPDATE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_update', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR DELETE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_delete', v_table
         );
     END LOOP;
@@ -1557,23 +1632,48 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS %I ON patent.%I', v_table || '_delete', v_table);
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR SELECT TO PUBLIC
-             USING (patent.has_matter_access(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.has_matter_access(tenant_id, matter_id))
+             )',
             v_table || '_select', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR INSERT TO PUBLIC
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_insert', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR UPDATE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_update', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR DELETE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_delete', v_table
         );
     END LOOP;
@@ -2777,23 +2877,48 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS %I ON patent.%I', v_table || '_delete', v_table);
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR SELECT TO PUBLIC
-             USING (patent.has_matter_access(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.has_matter_access(tenant_id, matter_id))
+             )',
             v_table || '_select', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR INSERT TO PUBLIC
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_insert', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR UPDATE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))
-             WITH CHECK (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )
+             WITH CHECK (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_update', v_table
         );
         EXECUTE format(
             'CREATE POLICY %I ON patent.%I FOR DELETE TO PUBLIC
-             USING (patent.can_write_matter(tenant_id, matter_id))',
+             USING (
+                 (current_user IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                  AND tenant_id = patent.app_tenant_id())
+                 OR (current_user NOT IN (''patent_worker'', ''drafting_worker'', ''dbos_worker'')
+                     AND patent.can_write_matter(tenant_id, matter_id))
+             )',
             v_table || '_delete', v_table
         );
         EXECUTE format('DROP POLICY IF EXISTS %I ON patent.%I', v_table || '_ethical_wall_deny', v_table);
@@ -3678,11 +3803,25 @@ GRANT INSERT (package_id, tenant_id, matter_id, profile_key, profile_version, ro
 GRANT INSERT (event_id, tenant_id, matter_id, package_id, event_type, actor_user_id, reason,
               details, created_at)
    ON patent.profile_package_events TO patent_worker;
+GRANT INSERT (revision_id, tenant_id, matter_id, revision_number, track, source_handoff_id,
+              derived_from_revision_id, sheet_number, sheet_count, template, profile,
+              drawing_ir, ir_canonical, ir_sha256, svg, svg_sha256, pdfa, pdf_sha256,
+              preflight, created_by_user_id, created_at)
+   ON patent.drawing_revisions TO patent_worker, drafting_worker;
+GRANT INSERT (numeral_id, tenant_id, matter_id, numeral, ref_id, bound_revision_id,
+              kg_node_ids, claim_element_ids, paragraph_anchors, figure_ids,
+              created_by_user_id, created_at)
+   ON patent.reference_numerals TO patent_worker, drafting_worker;
+GRANT INSERT (handoff_id, tenant_id, matter_id, source_revision_id, sheet_number, sheet_count,
+              figure_label, template_svg, manifest, svg_sha256, manifest_sha256,
+              created_by_user_id, created_at)
+   ON patent.drawing_handoffs TO patent_worker, drafting_worker;
 
 -- drafting_worker least-privilege grants (drafting, verification, packages, drawings,
 -- word-addin queue, profile artifacts, docket outbox; ZERO grants on search.* or dbos.*).
 GRANT SELECT ON
     patent.tenants, patent.tenant_members, patent.matters, patent.matter_members,
+    patent.matter_uploads,
     patent.ethical_wall_blocks, patent.break_glass_sessions, patent.break_glass_approvals,
     patent.practitioner_verifications,
     patent.billing_configs, patent.gateway_pricing_configs, patent.application_versions,
