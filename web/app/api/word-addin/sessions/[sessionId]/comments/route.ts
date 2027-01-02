@@ -12,5 +12,6 @@ function withRoute(request: NextRequest, run: (ops: ReturnType<typeof makeWordAd
 
 export async function POST(request: NextRequest, context: { params: Promise<{ sessionId: string }> }) {
   const { sessionId } = await context.params;
-  return withRoute(request, (ops) => ops.syncComments(sessionId, request.json().catch(() => null)));
+  const body = await request.json().catch(() => null);
+  return withRoute(request, (ops) => ops.syncComments(sessionId, body));
 }

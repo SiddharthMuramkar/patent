@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type { ReadIdentity, UserIdentity } from "./access";
+import { isLocalDevAllowed } from "./api-guard";
 import { failure, isUuid, provisionContext, recordAudit, reply, withTenantContext } from "./tenancy";
 
 export const searchSandboxScope = "search_sandbox" as const;
@@ -1222,9 +1223,38 @@ export function makeSearchGovernanceOperations(
 
 let cachedSearchPool: Pool | undefined;
 
+export function getSearchSessionSecret(): string {
+  const configured = process.env.PATENT_SEARCH_SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) return configured;
+  if (isLocalDevAllowed()) {
+    return createHash("sha256")
+      .update(process.env.WORKOS_COOKIE_PASSWORD ?? "patent-studio-local-search-session-secret-v1")
+      .digest("hex");
+  }
+  return "";
+}
+
 export function getSearchDatabasePool(): Pool {
   if (cachedSearchPool) return cachedSearchPool;
-  const url = new URL(process.env.PATENT_SEARCH_DATABASE_URL ?? "");
+  const raw = process.env.PATENT_SEARCH_DATABASE_URL?.trim() || "";
+  const url = new URL(raw);
+  const isLocalHost = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  if (isLocalDevAllowed() && isLocalHost) {
+    if ((url.protocol !== "postgresql:" && url.protocol !== "postgres:") || url.username !== "search_worker") {
+      throw new Error("invalid_search_database_config");
+    }
+    url.search = "";
+    const pool = new Pool({
+      connectionString: url.toString(),
+      max: 4,
+      connectionTimeoutMillis: 5_000,
+      query_timeout: 10_000,
+      idleTimeoutMillis: 20_000,
+    });
+    pool.on("error", () => process.stderr.write("search.database_idle_connection_failed\n"));
+    cachedSearchPool = pool;
+    return pool;
+  }
   if (url.protocol !== "postgresql:" || url.username !== "search_worker" || !url.password ||
       !url.hostname.endsWith(".neon.tech") || !url.hostname.includes("-pooler.") ||
       url.searchParams.get("sslmode") !== "verify-full") {

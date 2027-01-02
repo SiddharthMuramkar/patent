@@ -561,18 +561,45 @@ export class WordEngineError extends Error {
 
 function resolveWorkerDir(workerDir?: string): string {
   if (workerDir && existsSync(workerDir)) return workerDir;
-  try {
-    const candidate = fileURLToPath(new URL("../../worker/", import.meta.url));
-    if (existsSync(candidate)) return candidate;
-  } catch {
-    // fall through to cwd resolution
-  }
-  const fallback = path.resolve(process.cwd(), "../worker");
-  if (existsSync(fallback)) return fallback;
+  const fromEnv = process.env.PATENT_WORKER_DIR?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const parentCandidate = path.resolve(process.cwd(), "../worker");
+  if (existsSync(parentCandidate)) return parentCandidate;
   return path.resolve(process.cwd(), "worker");
 }
 
+async function invokeWordAddinRpc(request: unknown, timeoutMs: number): Promise<Record<string, unknown>> {
+  const rpcUrl = process.env.PATENT_WORKER_RPC_URL?.trim();
+  if (!rpcUrl) throw new Error("word_engine_rpc_unconfigured");
+  const endpoint = `${rpcUrl.replace(/\/+$/, "")}/internal/word-addin`;
+  const headersObj: Record<string, string> = { "content-type": "application/json" };
+  const secret = process.env.PATENT_WORKER_RPC_SECRET?.trim();
+  if (secret) headersObj["x-worker-secret"] = secret;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: headersObj,
+      body: JSON.stringify(request),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error("word_engine_rpc_failed");
+    const parsed: unknown = await res.json();
+    if (!isRecord(parsed)) throw new Error("word_engine_invalid_output");
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function runPythonWordAddin(request: unknown, options: { workerDir?: string; timeoutMs?: number } = {}): Promise<Record<string, unknown>> {
+  if (process.env.PATENT_WORKER_RPC_URL?.trim()) {
+    return invokeWordAddinRpc(request, options.timeoutMs ?? 30_000);
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production") {
+    return Promise.reject(new Error("word_engine_rpc_required_in_production"));
+  }
   const workerDir = resolveWorkerDir(options.workerDir);
   const pythonOverride = process.env.PATENT_WORD_PYTHON?.trim();
   const venvPython = path.join(workerDir, ".venv", "bin", "python");

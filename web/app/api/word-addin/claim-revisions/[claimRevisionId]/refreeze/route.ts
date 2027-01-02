@@ -12,5 +12,6 @@ function withRoute(request: NextRequest, run: (ops: ReturnType<typeof makeWordAd
 
 export async function POST(request: NextRequest, context: { params: Promise<{ claimRevisionId: string }> }) {
   const { claimRevisionId } = await context.params;
-  return withRoute(request, (ops) => ops.refreezeClaimRevision(claimRevisionId, request.json().catch(() => null)));
+  const body = await request.json().catch(() => null);
+  return withRoute(request, (ops) => ops.refreezeClaimRevision(claimRevisionId, body));
 }

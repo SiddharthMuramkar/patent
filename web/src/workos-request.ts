@@ -3,7 +3,10 @@ import type { NextRequest } from "next/server";
 import type { ReadIdentity, UserIdentity } from "./access";
 import {
   E2E_SESSION_COOKIE_NAME,
+  checkCsrfOrigin,
+  enforceInviteOnlyAccess,
   isE2eTestAuthEnabled,
+  isLocalDevAllowed,
   isPlatformOperatorEmail,
   normalizeOrgRole,
   verifyE2eTestSession,
@@ -17,6 +20,7 @@ export type WorkosIdentity = UserIdentity & {
 
 export type WorkosRequestOptions = {
   allowWordAddinBearer?: boolean;
+  skipCsrf?: boolean;
 };
 
 type CachedIdentityResult = {
@@ -116,6 +120,15 @@ export async function withWorkosRequest(
   options?: WorkosRequestOptions,
 ): Promise<Response> {
   const allowBearer = options?.allowWordAddinBearer === true || isWordAddinPath(request);
+  const hasBearer = allowBearer && /^bearer\s+\S+$/i.test((request.headers.get("authorization") ?? "").trim());
+  const method = request.method.toUpperCase();
+  if (!options?.skipCsrf && !hasBearer && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const requestOrigin = request.nextUrl?.origin ?? new URL(request.url).origin;
+    const allowedOrigin = access?.origin || process.env.PATENT_ORIGIN?.trim() || (isLocalDevAllowed() ? requestOrigin : "");
+    const csrfDenied = checkCsrfOrigin(request, allowedOrigin);
+    if (csrfDenied) return csrfDenied;
+  }
+
   let refreshedCookies: string[] = [];
   const readIdentity: ReadIdentity = async () => {
     let entry = requestIdentityCache.get(request);
@@ -130,6 +143,11 @@ export async function withWorkosRequest(
     refreshedCookies = resolved.refreshedCookies;
     return resolved.identity;
   };
+  const identity = await readIdentity();
+  if (identity) {
+    const inviteDenied = enforceInviteOnlyAccess(identity);
+    if (inviteDenied) return inviteDenied;
+  }
   const response = await run(readIdentity);
   for (const cookie of refreshedCookies) response.headers.append("set-cookie", cookie);
   return response;

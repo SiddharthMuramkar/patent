@@ -150,13 +150,53 @@ function resolveWorkerDir(): string {
   return path.resolve(process.cwd(), "../worker");
 }
 
+async function invokeWorkerRpc(payload: JsonRecord, timeoutMs: number): Promise<WorkerDrawingResult> {
+  const rpcUrl = process.env.PATENT_WORKER_RPC_URL?.trim();
+  if (!rpcUrl) {
+    throw new WorkerBridgeError("worker_rpc_unconfigured");
+  }
+  const endpoint = `${rpcUrl.replace(/\/+$/, "")}/internal/drawing-render`;
+  const headersObj: Record<string, string> = { "content-type": "application/json" };
+  const secret = process.env.PATENT_WORKER_RPC_SECRET?.trim();
+  if (secret) headersObj["x-worker-secret"] = secret;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: headersObj,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new WorkerBridgeError(`rpc_http_${res.status}`);
+    const parsed = (await res.json()) as unknown;
+    if (!isRecord(parsed)) throw new WorkerBridgeError("invalid_json");
+    return parsed;
+  } catch (error) {
+    if (error instanceof WorkerBridgeError) throw error;
+    throw new WorkerBridgeError(error instanceof Error ? error.message.slice(0, 120) : "rpc_failed");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function invokeWorker(payload: JsonRecord, timeoutMs = 180_000): Promise<WorkerDrawingResult> {
+  if (process.env.PATENT_WORKER_RPC_URL?.trim()) {
+    return invokeWorkerRpc(payload, timeoutMs);
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production") {
+    throw new WorkerBridgeError("worker_rpc_required_in_production");
+  }
   const workerDir = resolveWorkerDir();
-  const uv = process.env.PATENT_UV_BIN ?? "uv";
+  const venvPython = path.join(workerDir, ".venv", "bin", "python");
+  const command = existsSync(venvPython) ? venvPython : (process.env.PATENT_UV_BIN ?? "uv");
+  const args = existsSync(venvPython)
+    ? ["-m", "patent_worker.drawing_render"]
+    : ["run", "--locked", "--directory", workerDir, "python", "-m", "patent_worker.drawing_render"];
   const child = spawn(
-    uv,
-    ["run", "--locked", "--directory", workerDir, "python", "-m", "patent_worker.drawing_render"],
-    { cwd: process.cwd(), env: process.env, stdio: ["pipe", "pipe", "pipe"] },
+    command,
+    args,
+    { cwd: workerDir, env: process.env, stdio: ["pipe", "pipe", "pipe"] },
   );
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];

@@ -4059,4 +4059,8 @@ UPDATE patent.compliance_bootstrap_records
  WHERE summary LIKE '%security@patent-studio.example%'
     OR content::text LIKE '%security@patent-studio.example%';
 
+INSERT INTO patent.application_versions (application_version, git_sha, created_by_user_id, created_at)
+VALUES ('patent-worker-v1', 'unified-platform', 'patent_schema', '2026-06-01T00:00:00Z')
+ON CONFLICT (application_version) DO NOTHING;
+
 COMMIT;

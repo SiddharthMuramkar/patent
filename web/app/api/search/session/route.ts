@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { getWebDatabasePool } from "../../../../src/database";
-import { makeSearchSandboxOperations, getSearchDatabasePool } from "../../../../src/search-sandbox";
+import { getSearchDatabasePool, getSearchSessionSecret, makeSearchSandboxOperations } from "../../../../src/search-sandbox";
 import { makeTenancyOperations } from "../../../../src/tenancy";
 import { getWorkosConfig } from "../../../../src/workos-config";
 import { withWorkosRequest } from "../../../../src/workos-request";
@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
     const context = await contextResponse.json() as { tenantId: string; userId: string };
     const input = await request.json().catch(() => null) as { matterId?: string | null } | null;
     const ops = makeSearchSandboxOperations(getSearchDatabasePool(), {
-      sessionSecret: process.env.PATENT_SEARCH_SESSION_SECRET ?? "",
+      sessionSecret: getSearchSessionSecret(),
     });
     return ops.issueSession({
       tenantId: context.tenantId,

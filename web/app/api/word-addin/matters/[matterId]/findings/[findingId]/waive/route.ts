@@ -12,5 +12,6 @@ function withRoute(request: NextRequest, run: (ops: ReturnType<typeof makeWordAd
 
 export async function POST(request: NextRequest, context: { params: Promise<{ matterId: string; findingId: string }> }) {
   const { matterId, findingId } = await context.params;
-  return withRoute(request, (ops) => ops.waiveFinding(matterId, findingId, request.json().catch(() => null)));
+  const body = await request.json().catch(() => null);
+  return withRoute(request, (ops) => ops.waiveFinding(matterId, findingId, body));
 }
