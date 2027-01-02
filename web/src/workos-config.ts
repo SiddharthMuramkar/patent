@@ -1,5 +1,6 @@
 import type { AccessMode, ProjectAccess } from "./access";
 import { emailPattern, projectIdPattern } from "./access";
+import { isLocalDevAllowed } from "./api-guard";
 
 export type WorkosConfig = ProjectAccess & {
   accessMode: AccessMode;
@@ -20,7 +21,10 @@ export function getWorkosConfig(): WorkosConfig | null {
     const accessMode = resolveAccessMode();
     if (!accessMode) return null;
     const url = new URL(process.env.PATENT_ORIGIN ?? "");
-    const localHttp = !process.env.VERCEL && url.hostname === "localhost" && url.protocol === "http:";
+    const localHttp =
+      !process.env.VERCEL &&
+      (url.hostname === "localhost" || (isLocalDevAllowed() && url.hostname === "127.0.0.1")) &&
+      url.protocol === "http:";
     const rawOwnerEmail = process.env.PATENT_OWNER_EMAIL?.trim() || undefined;
     const rawProjectId = process.env.PATENT_PROJECT_ID?.trim() || undefined;
     const clientId = process.env.WORKOS_CLIENT_ID?.trim();

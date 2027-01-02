@@ -94,6 +94,7 @@ const sqlMessageCodes: Record<string, [number, string]> = {
   local_agent_grant_not_found: [404, "local_agent_grant_not_found"],
   handoff_content_immutable: [409, "handoff_content_immutable"],
   append_only_table: [409, "append_only_table"],
+  platform_operator_required: [403, "platform_operator_required"],
 };
 
 export function profileErrorResponse(error: unknown, label: string): Response {
@@ -1690,7 +1691,7 @@ export function buildPctChapterIPackage(input: PctPackageBuildInput): PackageBui
 // Database operations: shared base + PCT/profile engine
 // ---------------------------------------------------------------------------
 
-export type ProfileOptions = { now?: () => Date };
+export type ProfileOptions = { now?: () => Date; operatorPool?: Pool };
 export type ProfileActor = { context: TenantContext; identity: UserIdentity & { id: string } };
 
 type MatterRow = { matterId: string; tenantId: string; title: string; ownerUserId: string };
@@ -1798,6 +1799,7 @@ function auditForActor(
 
 export function createProfileBase(pool: Pool, readIdentity: ReadIdentity, options: ProfileOptions = {}) {
   const now = options.now ?? (() => new Date());
+  const operatorPool = options.operatorPool ?? pool;
 
   async function actorContext(): Promise<ProfileActor> {
     let identity: UserIdentity | null;
@@ -1821,6 +1823,15 @@ export function createProfileBase(pool: Pool, readIdentity: ReadIdentity, option
     const actor = await actorContext();
     const at = now();
     return withTenantContext(pool, { tenantId: actor.context.tenantId, userId: actor.context.userId, now: at }, (client) => run(client, actor, at));
+  }
+
+  async function withOperatorActor<T>(run: (client: PoolClient, actor: ProfileActor, at: Date) => Promise<T>): Promise<T> {
+    const actor = await actorContext();
+    if (actor.context.tenantKind !== "firm") {
+      throw new ProfileError(403, "platform_operator_required", "Only firm operator contexts may manage global profile verification.");
+    }
+    const at = now();
+    return withTenantContext(operatorPool, { tenantId: actor.context.tenantId, userId: actor.context.userId, now: at }, (client) => run(client, actor, at));
   }
 
   async function profileRow(client: PoolClient, profileKey: string, profileVersion: string) {
@@ -2324,7 +2335,7 @@ export function createProfileBase(pool: Pool, readIdentity: ReadIdentity, option
     async registerProfileVerification(input: unknown): Promise<Response> {
       try {
         if (!isRecord(input)) throw new ProfileError(422, "invalid_input", "Provide a Profile Verification Record payload.");
-        return await withActor(async (client, actor, at) => {
+        return await withOperatorActor(async (client, actor, at) => {
           const payload = { ...input };
           const result = await client.query<{ id: string }>(
             "SELECT patent.register_profile_verification($1, $2) AS id",
@@ -2350,7 +2361,7 @@ export function createProfileBase(pool: Pool, readIdentity: ReadIdentity, option
         const body = isRecord(input) ? input : {};
         if (!isNonEmptyString(body.verificationId, 80)) throw new ProfileError(422, "verification_id_required", "Provide the Profile Verification Record id.");
         if (!isNonEmptyString(body.reason, 1000)) throw new ProfileError(422, "reason_required", "Provide an audited enablement reason.");
-        return await withActor(async (client, _actor, at) => {
+        return await withOperatorActor(async (client, _actor, at) => {
           const result = await client.query<{ enabled: boolean }>(
             "SELECT patent.enable_profile_route($1, $2, $3, $4, $5) AS enabled",
             [profileKey, profileVersion, body.verificationId, body.reason, at.toISOString()],

@@ -2,17 +2,31 @@ import { getWorkOS, saveSession } from "@workos-inc/authkit-nextjs";
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 import {
+  AUTH_NEXT_COOKIE_NAME,
+  authNextCookieOptions,
+  isSafeNextPath,
+} from "../../../../src/api-guard";
+import {
   googlePkceCookieName,
   googlePkceCookieOptions,
   unsealGooglePkceState,
 } from "../../../../src/google-pkce";
-import { signInPath } from "../../../../src/studio-paths";
+import { queryTrackingJob, signInPath } from "../../../../src/studio-paths";
 import { getWorkosConfig } from "../../../../src/workos-config";
 
 const noStoreHeaders = {
   "cache-control": "private, no-store",
   vary: "Cookie",
 };
+
+function extractJob(path: string | undefined, origin: string): string | undefined {
+  if (!path) return undefined;
+  try {
+    return queryTrackingJob(new URL(isSafeNextPath(path), origin).searchParams);
+  } catch {
+    return undefined;
+  }
+}
 
 export async function GET(request: NextRequest) {
   const config = getWorkosConfig();
@@ -28,39 +42,50 @@ export async function GET(request: NextRequest) {
   const cookieStore = await cookies();
   const cookieName = state ? googlePkceCookieName(state) : null;
   const cookieValue = cookieName ? cookieStore.get(cookieName)?.value ?? "" : "";
+  const nextCookie = cookieStore.get(AUTH_NEXT_COOKIE_NAME)?.value;
+  const fallbackJob = queryTrackingJob(requestUrl.searchParams) ?? extractJob(nextCookie, config.origin);
 
-  const expirePkceCookie = () => {
+  const expireAuthCookies = () => {
     if (cookieName) {
       cookieStore.set(cookieName, "", googlePkceCookieOptions(config.origin, true));
     }
+    cookieStore.set(AUTH_NEXT_COOKIE_NAME, "", authNextCookieOptions(config.origin, true));
   };
 
   if (providerError) {
-    expirePkceCookie();
+    expireAuthCookies();
     const errorCode = providerError === "access_denied" ? "cancelled" : "google_unavailable";
     return new Response(null, {
       status: 303,
-      headers: { ...noStoreHeaders, location: new URL(signInPath(undefined, errorCode), config.origin).toString() },
+      headers: { ...noStoreHeaders, location: new URL(signInPath(fallbackJob, errorCode), config.origin).toString() },
     });
   }
 
   if (!code || !state || !cookieValue) {
-    expirePkceCookie();
+    expireAuthCookies();
     return new Response(null, {
       status: 303,
-      headers: { ...noStoreHeaders, location: new URL(signInPath(undefined, "session_expired"), config.origin).toString() },
+      headers: { ...noStoreHeaders, location: new URL(signInPath(fallbackJob, "session_expired"), config.origin).toString() },
     });
   }
 
   const unsealed = unsealGooglePkceState(state, cookieValue, password);
-  expirePkceCookie();
+  expireAuthCookies();
   if (!unsealed || unsealed.redirectUri !== config.googleRedirectUri) {
     process.stderr.write("web.auth_google_state_invalid\n");
     return new Response(null, {
       status: 303,
-      headers: { ...noStoreHeaders, location: new URL(signInPath(undefined, "session_expired"), config.origin).toString() },
+      headers: { ...noStoreHeaders, location: new URL(signInPath(fallbackJob, "session_expired"), config.origin).toString() },
     });
   }
+
+  const job = fallbackJob ?? extractJob(unsealed.returnPathname, config.origin);
+  const destination =
+    unsealed.returnPathname && unsealed.returnPathname !== "/workspace"
+      ? isSafeNextPath(unsealed.returnPathname)
+      : nextCookie
+        ? isSafeNextPath(nextCookie)
+        : isSafeNextPath(unsealed.returnPathname);
 
   try {
     const authResponse = await getWorkOS().userManagement.authenticateWithCode({
@@ -76,14 +101,14 @@ export async function GET(request: NextRequest) {
       status: 303,
       headers: {
         ...noStoreHeaders,
-        location: new URL(unsealed.returnPathname, config.origin).toString(),
+        location: new URL(destination, config.origin).toString(),
       },
     });
   } catch {
     process.stderr.write("web.auth_google_callback_failed\n");
     return new Response(null, {
       status: 303,
-      headers: { ...noStoreHeaders, location: new URL(signInPath(undefined, "google_unavailable"), config.origin).toString() },
+      headers: { ...noStoreHeaders, location: new URL(signInPath(job, "google_unavailable"), config.origin).toString() },
     });
   }
 }

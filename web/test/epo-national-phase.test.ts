@@ -780,7 +780,8 @@ test("EPO DB profile: Art. 133(2)/134 gate, EPA register verification/expiry, Ru
     return run();
   };
   const readIdentity = async () => identities.get(currentUser) ?? null;
-  const ops = makeInternationalProfileOperations(web, readIdentity, { now });
+  const ops = makeInternationalProfileOperations(web, readIdentity, { now, operatorPool: schema });
+  const webOnlyOps = makeInternationalProfileOperations(web, readIdentity, { now });
   const epo = makeEpoProfileOperations(web, readIdentity, { now });
   const tenancy = makeTenancyOperations(web, readIdentity, { now });
   const json = async <T = Record<string, any>>(response: Response): Promise<T> => response.json() as Promise<T>;
@@ -834,9 +835,29 @@ test("EPO DB profile: Art. 133(2)/134 gate, EPA register verification/expiry, Ru
     const badRows = verificationPayload(PROFILE_KEYS.epo, clock);
     badRows.fflLocusRows = badRows.fflLocusRows.filter((row) => row.category !== "member_state");
     assert.equal((await asUser(firmOwner, () => ops.registerProfileVerification(badRows))).status, 422);
+    // Negative test: patent_web without operator role is denied even if app.platform_operator GUC is spoofed.
+    const spoofedReg = await asUser(firmOwner, async () => {
+      const client = await web.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.platform_operator', 'true', true)");
+        await assert.rejects(
+          () => client.query("SELECT patent.register_profile_verification($1::jsonb, $2::timestamptz)", [JSON.stringify(verificationPayload(PROFILE_KEYS.epo, clock)), clock.toISOString()]),
+          /permission denied|platform_operator_required/,
+        );
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+      return webOnlyOps.registerProfileVerification(verificationPayload(PROFILE_KEYS.epo, clock));
+    });
+    assert.equal(spoofedReg.status, 403);
     const registered = await asUser(firmOwner, () => ops.registerProfileVerification(verificationPayload(PROFILE_KEYS.epo, clock)));
     assert.equal(registered.status, 201);
     const record = await json(registered);
+    assert.equal((await asUser(firmOwner, () => webOnlyOps.enableProfile(PROFILE_KEYS.epo, PROFILE_VERSION, {
+      verificationId: record.verificationId, reason: "Unauthorized web attempt.",
+    }))).status, 403);
     assert.equal((await asUser(firmOwner, () => ops.enableProfile(PROFILE_KEYS.epo, PROFILE_VERSION, {
       verificationId: record.verificationId, reason: "Audited enablement of verified EPO profile.",
     }))).status, 200);
@@ -1193,7 +1214,7 @@ test("CN/JP/KR DB national-phase workflow: External Guest RLS isolation, CN Art.
     return run();
   };
   const readIdentity = async () => identities.get(currentUser) ?? null;
-  const ops = makeInternationalProfileOperations(web, readIdentity, { now });
+  const ops = makeInternationalProfileOperations(web, readIdentity, { now, operatorPool: schema });
   const national = makeNationalPhaseOperations(web, readIdentity, { now });
   const tenancy = makeTenancyOperations(web, readIdentity, { now });
   const json = async <T = Record<string, any>>(response: Response): Promise<T> => response.json() as Promise<T>;

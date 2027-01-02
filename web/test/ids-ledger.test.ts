@@ -667,4 +667,97 @@ test("Curated Reference promotion, Rule 56 IDS Ledger, fees, Form 3 sync and eph
     assert.equal(queue.every((row) => row.status === "pending_review"), true);
     void client;
   });
+
+  await t.test("blocks same-tenant guest_reader from mutating SECURITY DEFINER purge/workflow/audit RPCs", async () => {
+    assert.ok(state.firmTenantId && state.firmMatterId);
+    const firmOutputId = randomUUID();
+    const firmProse = "Confidential firm critique citing US 9,876,543 B1.";
+    const createdAt = new Date(clock.getTime());
+    const purgeAfter = new Date(createdAt.getTime() + 30 * 24 * 3600 * 1000);
+    const client = await web.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT set_config('app.tenant_id', $1, true), set_config('app.user_id', $2, true), set_config('app.now', $3, true)",
+        [state.firmTenantId, firmOwner.id, createdAt.toISOString()],
+      );
+      await client.query(
+        `INSERT INTO patent.ephemeral_review_outputs
+           (output_id, tenant_id, matter_id, kind, created_by_user_id, prose, prose_sha256, created_at, purge_after)
+         VALUES ($1, $2, $3, 'adversarial_critique', $4, $5, $6, $7, $8)`,
+        [firmOutputId, state.firmTenantId, state.firmMatterId, firmOwner.id, firmProse, sha256(firmProse), createdAt.toISOString(), purgeAfter.toISOString()],
+      );
+      await client.query("COMMIT");
+
+      const asGuest = async (fn: (c: PoolClient) => Promise<unknown>) => {
+        await client.query("BEGIN");
+        await client.query(
+          "SELECT set_config('app.tenant_id', $1, true), set_config('app.user_id', $2, true), set_config('app.now', $3, true)",
+          [state.firmTenantId, firmSearcher.id, createdAt.toISOString()],
+        );
+        try {
+          await assert.rejects(
+            () => fn(client),
+            (err: { code?: string; message?: string }) => err.code === "42501" && /forbidden/i.test(err.message ?? ""),
+          );
+        } finally {
+          await client.query("ROLLBACK");
+        }
+      };
+
+      await asGuest((c) => c.query(
+        "SELECT patent.complete_ephemeral_purge($1, $2::jsonb, $3)",
+        [firmOutputId, JSON.stringify(["US 9,876,543 B1"]), createdAt.toISOString()],
+      ));
+      await asGuest((c) => c.query(
+        "SELECT patent.enqueue_workflow_command($1, $2, $3, 'drafting', 1, 'v-test', '{}'::jsonb, 2, $4)",
+        [state.firmTenantId, state.firmMatterId, randomUUID(), createdAt.toISOString()],
+      ));
+      await asGuest((c) => c.query(
+        "SELECT patent.record_matter_audit($1, $2, $3, 'guest_tamper', 'subj', 'tamper', '{}'::jsonb, $4)",
+        [state.firmTenantId, state.firmMatterId, firmSearcher.id, createdAt.toISOString()],
+      ));
+      // SEC-0A-02: low-privilege searcher/guest_reader and member must not forge tenant-level (p_matter = NULL) audit entries.
+      await asGuest((c) => c.query(
+        "SELECT patent.record_matter_audit($1, NULL, $2, 'org_monthly_ceiling_set', '2026-06-01', 'forged by searcher', '{\"ceilingUsd\":999999}'::jsonb, $3)",
+        [state.firmTenantId, firmSearcher.id, createdAt.toISOString()],
+      ));
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT set_config('app.tenant_id', $1, true), set_config('app.user_id', $2, true), set_config('app.now', $3, true)",
+        [state.firmTenantId, firmAssociate.id, createdAt.toISOString()],
+      );
+      try {
+        await assert.rejects(
+          () => client.query(
+            "SELECT patent.record_matter_audit($1, NULL, $2, 'org_monthly_ceiling_set', '2026-06-01', 'forged by member', '{\"ceilingUsd\":999999}'::jsonb, $3)",
+            [state.firmTenantId, firmAssociate.id, createdAt.toISOString()],
+          ),
+          (err: { code?: string; message?: string }) => err.code === "42501" && /forbidden/i.test(err.message ?? ""),
+        );
+      } finally {
+        await client.query("ROLLBACK");
+      }
+    } finally {
+      client.release();
+    }
+
+    const forged = (await adminDb.query(
+      "SELECT 1 FROM patent.audit_events WHERE tenant_id = $1 AND matter_id IS NULL AND event_type = 'org_monthly_ceiling_set' AND actor_user_id = ANY($2)",
+      [state.firmTenantId, [firmSearcher.id, firmAssociate.id]],
+    )).rows;
+    assert.equal(forged.length, 0);
+
+    const row = (await adminDb.query<{ prose: string; purged_at: Date | null }>(
+      "SELECT prose, purged_at FROM patent.ephemeral_review_outputs WHERE output_id = $1",
+      [firmOutputId],
+    )).rows[0];
+    assert.equal(row.prose, firmProse);
+    assert.equal(row.purged_at, null);
+    const leaked = (await adminDb.query(
+      "SELECT 1 FROM patent.ids_prior_art_review_queue WHERE tenant_id = $1 AND matter_id = $2",
+      [state.firmTenantId, state.firmMatterId],
+    )).rows;
+    assert.equal(leaked.length, 0);
+  });
 });

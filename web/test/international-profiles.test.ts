@@ -421,7 +421,8 @@ test("international profiles DB engine: verification gating, variants, PCT packa
     return run();
   };
   const readIdentity = async () => identities.get(currentUser) ?? null;
-  const ops = makeInternationalProfileOperations(web, readIdentity, { now });
+  const ops = makeInternationalProfileOperations(web, readIdentity, { now, operatorPool: schema });
+  const webOnlyOps = makeInternationalProfileOperations(web, readIdentity, { now });
   const tenancy = makeTenancyOperations(web, readIdentity, { now });
   const json = async <T = Record<string, any>>(response: Response): Promise<T> => response.json() as Promise<T>;
 
@@ -503,6 +504,21 @@ test("international profiles DB engine: verification gating, variants, PCT packa
     // Non-firm (Mode A) cannot register global profile verification records.
     const personalAttempt = await asUser(inventor, () => ops.registerProfileVerification(profileVerificationPayload(PROFILE_KEYS.pct, clock)));
     assert.equal(personalAttempt.status, 403);
+    // patent_web without operator pool is denied even for firm owner (and even with spoofed GUC).
+    const webOnlyAttempt = await asUser(firmOwner, () => webOnlyOps.registerProfileVerification(profileVerificationPayload(PROFILE_KEYS.pct, clock)));
+    assert.equal(webOnlyAttempt.status, 403);
+    const client = await web.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.platform_operator', 'true', true)");
+      await assert.rejects(
+        () => client.query("SELECT patent.enable_profile_route('pct-chapter-i-en', $1, $2, 'spoof', $3::timestamptz)", [PROFILE_VERSION, randomUUID(), clock.toISOString()]),
+        /permission denied|platform_operator_required/,
+      );
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
 
     const tooLongFee = await asUser(firmOwner, () => ops.registerProfileVerification(
       profileVerificationPayload(PROFILE_KEYS.pct, clock, { feeDays: 91 }),

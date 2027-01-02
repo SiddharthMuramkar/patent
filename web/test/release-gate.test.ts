@@ -32,9 +32,9 @@ const zdrHeaders = {
 
 const catalogPayload = {
   data: [
-    { id: "gpt-6.1-sol", has_zdr: true, provider: "openai", inference_region: "us" },
-    { id: "claude-sonnet-5.6", has_zdr: true, provider: "anthropic", inference_region: "us" },
-    { id: "claude-opus-5.6", has_zdr: false, provider: "anthropic", inference_region: "us" },
+    { id: "openai/gpt-4.1", has_zdr: true, provider: "openai", inference_region: "us" },
+    { id: "anthropic/claude-sonnet-4.5", has_zdr: true, provider: "anthropic", inference_region: "us" },
+    { id: "anthropic/claude-opus-4.5", has_zdr: false, provider: "anthropic", inference_region: "us" },
   ],
 };
 
@@ -113,7 +113,8 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
     fetchCalls.push({ url: input, init });
     return fetchBehavior(input, init);
   };
-  const gate = makeReleaseGateOperations(web, readIdentity, { now, fetchFn });
+  const gate = makeReleaseGateOperations(web, readIdentity, { now, fetchFn, operatorPool: schema });
+  const webOnlyGate = makeReleaseGateOperations(web, readIdentity, { now, fetchFn });
 
   await asUser("owner", owner, async () => {
     assert.equal((await tenancy.context()).status, 200);
@@ -246,13 +247,49 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
     const networkError = await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
     assert.equal(networkError.status, 422);
     assert.equal((await networkError.json()).code, "zdr_catalog_fetch_failed");
-    assert.equal(zdrGuard({ id: "claude-opus-5.6", has_zdr: false, provider: "anthropic", inference_region: "us" }).allowed, false);
+    assert.equal(zdrGuard({ id: "anthropic/claude-opus-4.5", has_zdr: false, provider: "anthropic", inference_region: "us" }).allowed, false);
     assert.equal(zdrGuard({ id: "azure-model", has_zdr: true, provider: "azure", inference_region: "us" }).allowed, false);
     assert.equal(zdrGuard({ id: "eu-model", has_zdr: true, provider: "openai", inference_region: "eu" }).allowed, false);
-    assert.equal(zdrGuard({ id: "gpt-6.1-sol", has_zdr: true, provider: "openai", inference_region: "us" }).allowed, true);
+    assert.equal(zdrGuard({ id: "openai/gpt-4.1", has_zdr: true, provider: "openai", inference_region: "us" }).allowed, true);
     fetchCalls.length = 0;
     fetchBehavior = async () =>
       new Response(JSON.stringify(catalogPayload), { status: 200, headers: zdrHeaders });
+    // Negative test: patent_web cannot record ZDR verification, unlock real data, or register eval fixtures even with spoofed GUC.
+    const webZdr = await asUser("owner", owner, () => webOnlyGate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
+    assert.equal(webZdr.status, 403);
+    const webUnlock = await asUser("owner", owner, () => webOnlyGate.setEnabled({ enabled: false, reason: "web attempt" }));
+    assert.equal(webUnlock.status, 403);
+    const webFixture = await asUser("owner", owner, () => webOnlyGate.registerFixture({
+      fixtureId: "EVAL-NEGATIVE_CONTROL-9991",
+      suiteVersion: "phase1-evals-2026-01",
+      fixtureType: "NEGATIVE_CONTROL",
+      tier: "T2",
+      metadata: { synthetic: true },
+    }));
+    assert.equal(webFixture.status, 403);
+    const spoofClient = await web.connect();
+    try {
+      await spoofClient.query("BEGIN");
+      await spoofClient.query("SELECT set_config('app.platform_operator', 'true', true)");
+      assert.equal((await spoofClient.query("SELECT patent.is_platform_operator() AS op")).rows[0].op, false);
+      for (const [sql, params] of [
+        ["SELECT patent.set_real_data_unlock(true, 'spoof', $1::timestamptz)", [clock.toISOString()]],
+        ["SELECT patent.record_zdr_catalog_verification('v-spoof', 'https://evil', 'passed', $1::timestamptz, $2::timestamptz, '{}'::jsonb)", [clock.toISOString(), new Date(clock.getTime() + 86_400_000).toISOString()]],
+        ["SELECT patent.register_eval_fixture('EVAL-SPOOF-1', 's', 'NEGATIVE_CONTROL', 'T2', '{\"synthetic\":true}'::jsonb, $1::timestamptz)", [clock.toISOString()]],
+      ] as const) {
+        await spoofClient.query("SAVEPOINT sp_spoof");
+        await assert.rejects(
+          () => spoofClient.query(sql, [...params]),
+          /permission denied|platform_operator_required/,
+        );
+        await spoofClient.query("ROLLBACK TO SAVEPOINT sp_spoof");
+      }
+      await spoofClient.query("ROLLBACK");
+    } finally {
+      await spoofClient.query("ROLLBACK").catch(() => {});
+      spoofClient.release();
+    }
+    fetchCalls.length = 0;
     const passed = await asUser("owner", owner, () => gate.verifyZdrAndRecord({ baseUrl: "https://gateway.patent-studio.example/v1" }));
     assert.equal(passed.status, 201);
     const body = await passed.json();
@@ -261,7 +298,7 @@ test("Phase 1 compliance bootstrap, live ZDR verification and fail-closed real-d
     assert.equal(body.evidence.rejectedHasZdrFalse, true);
     assert.equal(body.evidence.usOnly, true);
     assert.equal(body.evidence.localGuardRejectedBeforeSend, true);
-    assert.equal(body.evidence.rejectedModelId, "claude-opus-5.6");
+    assert.equal(body.evidence.rejectedModelId, "anthropic/claude-opus-4.5");
     // Only the catalog GET is sent; blocked has_zdr=false model never receives a request.
     assert.equal(fetchCalls.length, 1);
     assert.match(fetchCalls[0].url, /\/models$/);

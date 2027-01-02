@@ -235,7 +235,8 @@ test("phase 3 enterprise CER, Shared Domains, SIEM, BYO KMS/S3 and PrivateLink",
   const readIdentity = async () => identities.get(currentUser) ?? null;
 
   const tenancy = makeTenancyOperations(web, readIdentity, { now });
-  const enterprise = makeEnterpriseGovernanceOperations(web, readIdentity, { now });
+  const enterprise = makeEnterpriseGovernanceOperations(web, readIdentity, { now, operatorPool: schema });
+  const webOnlyEnterprise = makeEnterpriseGovernanceOperations(web, readIdentity, { now });
 
   const firmOwner: PlatformIdentity = {
     id: "user_ent_owner", email: "owner@ent.example.test", emailVerified: true,
@@ -1156,5 +1157,77 @@ test("phase 3 enterprise CER, Shared Domains, SIEM, BYO KMS/S3 and PrivateLink",
     assert.equal(expiredDispatch.status, 403);
     assert.equal((await json(expiredDispatch)).error, "CER_EXPIRED");
     assert.equal(fetchCalls.length, beforeBlocked);
+  });
+
+  await t.test("blocks patent_web (even with spoofed app.platform_operator GUC) from CER and subprocessor review writes and cross-tenant reads", async () => {
+    const spoofAttempt = await asUser(firmOwner, () => webOnlyEnterprise.proposeComplianceEvidenceRecord({
+      scopeTenantId: firmTenantId,
+      items: fullEvidenceItems(new Date(clock.getTime() + 60 * 86_400_000).toISOString()),
+      issuedAt: clock.toISOString(),
+    }));
+    assert.equal(spoofAttempt.status, 403);
+
+    const subprocAttempt = await asUser(firmOwner, () => webOnlyEnterprise.recordSubprocessorReview({
+      subprocessorCode: "SUB_BLOCKED_VENDOR",
+      tier: 1,
+      reviewKind: "pre_onboarding",
+      evidenceSha256: "d".repeat(64),
+      expiresAt: new Date(clock.getTime() + 90 * 86_400_000).toISOString(),
+    }));
+    assert.equal(subprocAttempt.status, 403);
+
+    // Direct SQL probe with spoofed app.platform_operator='true' as patent_web.
+    const otherTenantId = (await adminDb.query(
+      "SELECT tenant_id FROM patent.tenants WHERE tenant_id <> $1 LIMIT 1",
+      [firmTenantId],
+    )).rows[0].tenant_id as string;
+    const otherCerId = randomUUID();
+    const otherDraftId = randomUUID();
+    const expiresAt = new Date(clock.getTime() + 30 * 86_400_000).toISOString();
+    await adminDb.query(
+      `INSERT INTO patent.compliance_evidence_drafts
+        (draft_id, scope_tenant_id, proposed_by_user_id, proposed_by_role, body, issued_at, expires_at, status, created_at, updated_at)
+       VALUES ($1, $2, 'user_operator', 'compliance_lead', '{"owner":"other"}'::jsonb, $3, $4, 'pending_cto', $3, $3)`,
+      [otherDraftId, otherTenantId, clock.toISOString(), expiresAt],
+    );
+    await adminDb.query(
+      `INSERT INTO patent.compliance_evidence_records
+        (cer_id, schema_version, scope_tenant_id, version_seq, body,
+         compliance_lead_user_id, compliance_lead_signature_hash, compliance_lead_signed_at,
+         cto_user_id, cto_signature_hash, cto_signed_at, issued_at, expires_at, created_at)
+       VALUES ($1, 'compliance_evidence_record.v1', $2, 1, '{}'::jsonb,
+         'user_a', $3, $4, 'user_b', $5, $4, $4, $6, $4)`,
+      [otherCerId, otherTenantId, "a".repeat(64), clock.toISOString(), "b".repeat(64), expiresAt],
+    );
+
+    await withRuntime(web, { tenantId: firmTenantId, userId: firmOwner.id!, now: clock }, async (client) => {
+      await client.query("SELECT set_config('app.platform_operator', 'true', true)");
+      const opCheck = await client.query("SELECT patent.is_platform_operator() AS op");
+      assert.equal(opCheck.rows[0].op, false);
+      assert.equal((await client.query("SELECT cer_id FROM patent.compliance_evidence_records WHERE cer_id = $1", [otherCerId])).rows.length, 0);
+      assert.equal((await client.query("SELECT draft_id FROM patent.compliance_evidence_drafts WHERE draft_id = $1", [otherDraftId])).rows.length, 0);
+    });
+    await withRuntime(web, { tenantId: firmTenantId, userId: firmOwner.id!, now: clock }, async (client) => {
+      await client.query("SELECT set_config('app.platform_operator', 'true', true)");
+      await assert.rejects(
+        () => client.query("UPDATE patent.compliance_evidence_drafts SET body = '{\"pwn\":true}'::jsonb WHERE draft_id = $1", [otherDraftId]),
+        /permission denied|row-level security/,
+      );
+    });
+    await withRuntime(web, { tenantId: firmTenantId, userId: firmOwner.id!, now: clock }, async (client) => {
+      await client.query("SELECT set_config('app.platform_operator', 'true', true)");
+      await assert.rejects(
+        () => client.query(
+          `INSERT INTO patent.compliance_evidence_records
+            (cer_id, schema_version, scope_tenant_id, version_seq, body,
+             compliance_lead_user_id, compliance_lead_signature_hash, compliance_lead_signed_at,
+             cto_user_id, cto_signature_hash, cto_signed_at, issued_at, expires_at, created_at)
+           VALUES ($1, 'compliance_evidence_record.v1', $2, 1, '{}'::jsonb,
+             'user_a', $3, $4, 'user_b', $5, $4, $4, $6, $4)`,
+          [randomUUID(), otherTenantId, "a".repeat(64), clock.toISOString(), "b".repeat(64), expiresAt],
+        ),
+        /permission denied|row-level security/,
+      );
+    });
   });
 });

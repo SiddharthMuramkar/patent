@@ -1,5 +1,20 @@
 import type { NextConfig } from "next";
 
+const sameOriginRoutes =
+  "workspace|onboarding|matters|search|docket|compliance|settings|public-references|sign-in|sign-up";
+
+const wordAddinCsp = [
+  "default-src 'self'",
+  "script-src 'self' https://appsforoffice.microsoft.com",
+  "connect-src 'self' https://appsforoffice.microsoft.com",
+  "style-src 'self' 'unsafe-inline' https://appsforoffice.microsoft.com",
+  "img-src 'self' data: https://appsforoffice.microsoft.com",
+  "font-src 'self' data: https://appsforoffice.microsoft.com",
+  "frame-ancestors 'self' https://*.office.com https://*.office365.com https://*.sharepoint.com",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
 const config: NextConfig = {
   poweredByHeader: false,
   logging: { incomingRequests: false },
@@ -17,8 +32,17 @@ const config: NextConfig = {
     }, {
       // A native same-origin POST needs its Origin for CSRF validation.
       // Keep /callback and its authorization query on no-referrer.
-      source: "/:page(workspace|public-references|sign-in|sign-up)",
+      source: `/:page(${sameOriginRoutes})`,
       headers: [{ key: "Referrer-Policy", value: "same-origin" }],
+    }, {
+      source: `/:page(${sameOriginRoutes})/:path*`,
+      headers: [{ key: "Referrer-Policy", value: "same-origin" }],
+    }, {
+      source: "/word-addin",
+      headers: [{ key: "Content-Security-Policy", value: wordAddinCsp }],
+    }, {
+      source: "/word-addin/:path*",
+      headers: [{ key: "Content-Security-Policy", value: wordAddinCsp }],
     }];
   },
 };

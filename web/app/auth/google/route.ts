@@ -2,6 +2,11 @@ import { getWorkOS } from "@workos-inc/authkit-nextjs";
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 import {
+  AUTH_NEXT_COOKIE_NAME,
+  authNextCookieOptions,
+  isSafeNextPath,
+} from "../../../src/api-guard";
+import {
   GOOGLE_PKCE_COOKIE_PREFIX,
   MAX_GOOGLE_PKCE_COOKIES,
   googlePkceCookieName,
@@ -20,6 +25,8 @@ export async function GET(request: NextRequest) {
   const config = getWorkosConfig();
   const password = process.env.WORKOS_COOKIE_PASSWORD;
   const job = queryTrackingJob(request.nextUrl.searchParams);
+  const rawNext = request.nextUrl.searchParams.get("next");
+  const returnTo = rawNext !== null ? isSafeNextPath(rawNext) : workspacePath(job);
   if (!config || !password) {
     return new Response(null, {
       status: 303,
@@ -32,7 +39,7 @@ export async function GET(request: NextRequest) {
     const state = sealGooglePkceState(
       {
         codeVerifier: pkce.codeVerifier,
-        returnPathname: workspacePath(job),
+        returnPathname: returnTo,
         redirectUri: config.googleRedirectUri,
       },
       password,
@@ -47,6 +54,7 @@ export async function GET(request: NextRequest) {
       cookieStore.set(existing[i].name, "", googlePkceCookieOptions(config.origin, true));
     }
     cookieStore.set(cookieName, state, googlePkceCookieOptions(config.origin));
+    cookieStore.set(AUTH_NEXT_COOKIE_NAME, returnTo, authNextCookieOptions(config.origin));
 
     const authorizationUrl = getWorkOS().userManagement.getAuthorizationUrl({
       provider: "GoogleOAuth",

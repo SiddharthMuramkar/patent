@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
@@ -244,6 +244,9 @@ test("the owner submits one frozen job, tracks it through the worker, and gets a
   await schema.query(await readFile(new URL("../../db/migrations/020_public_reference_quota.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/021_frozen_drafting.sql", import.meta.url), "utf8"));
   await schema.query(await readFile(new URL("../../db/migrations/022_dual_mode_tenancy.sql", import.meta.url), "utf8"));
+  for (const file of (await readdir(new URL("../../db/migrations/", import.meta.url))).filter((f) => f.endsWith(".sql") && f >= "023_").sort()) {
+    await schema.query(await readFile(new URL(`../../db/migrations/${file}`, import.meta.url), "utf8"));
+  }
   await t.test("the migration, web and worker logins each pass the read-only release permission check", async () => {
     const check = await readFile(new URL("../../db/verify-roles.sql", import.meta.url), "utf8");
     for (const [pool, login] of [[schema, "patent_schema"], [web, "patent_web"], [worker, "patent_worker"]] as const) {

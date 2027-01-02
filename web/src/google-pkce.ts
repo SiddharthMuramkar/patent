@@ -35,7 +35,13 @@ export function sanitizeReturnPathname(value: string | null | undefined, fallbac
   }
   try {
     const parsed = new URL(value, "https://patentxts.online");
-    if (parsed.origin !== "https://patentxts.online") return fallback;
+    if (
+      parsed.origin !== "https://patentxts.online" ||
+      !parsed.pathname.startsWith("/") ||
+      parsed.pathname.startsWith("//")
+    ) {
+      return fallback;
+    }
     return `${parsed.pathname}${parsed.search}`;
   } catch {
     return fallback;
@@ -118,7 +124,7 @@ export function googlePkceCookieOptions(origin: string, expired = false) {
     httpOnly: true,
     sameSite: "lax" as const,
     secure: origin.startsWith("https://"),
-    path: "/auth/google/callback",
+    path: "/auth/google",
     maxAge: expired ? 0 : GOOGLE_PKCE_TTL_SECONDS,
   };
 }

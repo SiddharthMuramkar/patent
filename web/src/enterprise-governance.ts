@@ -327,6 +327,7 @@ export async function checkEnterpriseGate(
 
 export type EnterpriseGovernanceOptions = {
   now?: () => Date;
+  operatorPool?: Pool;
   platformRoles?: (identity: EnterpriseIdentity) => PlatformRole[];
 };
 
@@ -366,6 +367,7 @@ export function makeEnterpriseGovernanceOperations(
   options: EnterpriseGovernanceOptions = {},
 ) {
   const now = options.now ?? (() => new Date());
+  const operatorPool = options.operatorPool ?? pool;
 
   type Actor = {
     tenantId: string;
@@ -480,7 +482,7 @@ export function makeEnterpriseGovernanceOperations(
         if (expiresAt.getTime() <= issuedAt.getTime()) {
           return failure(422, "EVIDENCE_INVALID", { detail: "expires_at_before_issued_at" });
         }
-        const result = await pool.connect().then(async (client) => {
+        const result = await operatorPool.connect().then(async (client) => {
           try {
             await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
             if (supersedesCerId) {
@@ -547,7 +549,7 @@ export function makeEnterpriseGovernanceOperations(
         const at = now();
         const signedAt = body.signedAt !== undefined ? parseTime(body.signedAt) : at;
         if (!signedAt) return failure(422, "signed_at_invalid");
-        const result = await pool.connect().then(async (client) => {
+        const result = await operatorPool.connect().then(async (client) => {
           try {
             await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
             const draftRes = await client.query(
@@ -1057,7 +1059,7 @@ export function makeEnterpriseGovernanceOperations(
           return failure(422, "review_expiry_invalid");
         }
         const reviewId = randomUUID();
-        const client = await pool.connect();
+        const client = await operatorPool.connect();
         try {
           const res = await client.query(
             `INSERT INTO patent.subprocessor_reviews
