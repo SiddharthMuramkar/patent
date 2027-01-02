@@ -142,11 +142,9 @@ button:disabled { cursor: not-allowed; opacity: 0.64; }
 }
 
 .ps-topbar {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 40;
-  background: rgba(255, 253, 247, 0.96);
-  backdrop-filter: blur(8px);
+  background: var(--surface);
   border-bottom: 1px solid var(--rule);
 }
 .ps-topbar-inner {

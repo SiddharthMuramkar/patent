@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { getRuntimeStatus } from "../../src/matter-workflows";
 import { readLookupPolicy } from "../../src/public-reference-approval";
 import { signInPath } from "../../src/studio-paths";
-import { StudioGate, StudioIcon, StudioShell } from "../studio-shell";
+import { AppShell } from "../components/AppShell";
+import { StudioGate, StudioIcon } from "../studio-shell";
 import { readStudioSession } from "../studio-session";
 import { ReferenceLookup } from "./reference-lookup";
 import styles from "./reference-lookup.module.css";
@@ -27,7 +29,7 @@ export default async function PublicReferences() {
   const enabled = Boolean(readLookupPolicy(session.config.origin));
 
   return (
-    <StudioShell active="references" user={session.user} showReferences>
+    <AppShell user={session.user} runtime={getRuntimeStatus()}>
       <article className={styles.page}>
         <header className={styles.pageHeader}>
           <p className={styles.overline}><StudioIcon name="references" /> Reference desk / 02</p>
@@ -57,6 +59,6 @@ export default async function PublicReferences() {
           </aside>
         </div>
       </article>
-    </StudioShell>
+    </AppShell>
   );
 }

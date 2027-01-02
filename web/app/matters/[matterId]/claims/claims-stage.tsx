@@ -60,17 +60,22 @@ export function ClaimsStage({ matterId }: { matterId: string }) {
   const [notice, setNotice] = useState<{ tone: "ok" | "error" | "warn" | "info"; text: string } | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [cRes, dRes] = await Promise.all([
+    const [revRes, dRes] = await Promise.all([
       fetch(`/api/tenancy/matters/${matterId}/claims?view=revisions`),
       fetch(`/api/tenancy/matters/${matterId}/disclosure`),
     ]);
-    if (cRes.ok) {
-      const list = (await cRes.json()) as ClaimRevision[] | null;
-      const latest = Array.isArray(list) && list.length > 0 ? list[0] : null;
-      if (latest && latest.claimTree) {
-        setRevision(latest);
-        setDraftTree(structuredClone(latest.claimTree));
-        setDirty(false);
+    if (revRes.ok) {
+      const list = (await revRes.json()) as Array<{ revisionId: string }> | null;
+      if (Array.isArray(list) && list.length > 0) {
+        const latestRes = await fetch(`/api/tenancy/matters/${matterId}/claims`);
+        if (latestRes.ok) {
+          const cData = (await latestRes.json()) as ClaimRevision | null;
+          if (cData && cData.claimTree) {
+            setRevision(cData);
+            setDraftTree(structuredClone(cData.claimTree));
+            setDirty(false);
+          }
+        }
       }
     }
     if (dRes.ok) {

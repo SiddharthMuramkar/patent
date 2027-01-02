@@ -2,11 +2,12 @@
 (function () {
   "use strict";
 
+  var QUERY_PARAMS = new URLSearchParams(window.location.search || "");
   var AUTH_CONFIG = Object.freeze({
     authEndpoint: "https://api.workos.com/user_management/authorize",
     tokenEndpoint: "https://api.workos.com/user_management/authenticate",
-    clientId: "client_synthetic_public_addin",
-    redirectUri: window.location.origin + "/oauth-callback.html",
+    clientId: QUERY_PARAMS.get("clientId") || "",
+    redirectUri: window.location.origin + "/word-addin/oauth-callback.html",
     scope: "openid profile email"
   });
   var DISCLOSURE_TEXT =
