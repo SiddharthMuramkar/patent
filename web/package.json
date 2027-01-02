@@ -10,6 +10,7 @@
     "start": "next start",
     "check": "next typegen && tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
+    "test:e2e": "node e2e/run-e2e.mjs",
     "db:migrate": "node ../db/migrate.mjs"
   },
   "dependencies": {

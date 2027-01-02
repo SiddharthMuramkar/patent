@@ -453,6 +453,7 @@ button:disabled { cursor: not-allowed; opacity: 0.64; }
   border-color: var(--accent);
   color: #ffffff;
 }
+button.ps-btn-primary:not(:disabled):hover,
 .ps-btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
@@ -463,6 +464,7 @@ button:disabled { cursor: not-allowed; opacity: 0.64; }
   border-color: var(--error);
   color: #ffffff;
 }
+button.ps-btn-danger:not(:disabled):hover,
 .ps-btn-danger:hover:not(:disabled) {
   background: #6f1c17;
   border-color: #6f1c17;
@@ -473,6 +475,7 @@ button:disabled { cursor: not-allowed; opacity: 0.64; }
   border-color: transparent;
   color: var(--accent);
 }
+button.ps-btn-ghost:not(:disabled):hover,
 .ps-btn-ghost:hover:not(:disabled) {
   background: var(--accent-soft);
   border-color: var(--accent-line);
@@ -518,9 +521,20 @@ button:disabled { cursor: not-allowed; opacity: 0.64; }
   font-size: 0.8rem;
   color: var(--ink);
 }
-.ps-chip-active {
+.ps-chip-active,
+button.ps-chip-active {
   background: var(--accent);
   border-color: var(--accent);
+  color: #ffffff;
+}
+button.ps-chip-active:not(:disabled):hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #ffffff;
+}
+button.ps-step[aria-current="step"]:not(:disabled):hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
   color: #ffffff;
 }
 
